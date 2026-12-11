@@ -148,19 +148,19 @@ export const demoLeaveRequests: LeaveRequest[] = [
 ]
 
 export const demoHolidays: Holiday[] = [
-  { id: "eeee0001-0000-4000-8000-000000000001", name: "Kashmir Solidarity Day", holiday_date: "2026-02-05", is_optional: false, created_at: "2026-11-01T09:00:00Z" },
-  { id: "eeee0002-0000-4000-8000-000000000002", name: "Pakistan Day", holiday_date: "2026-03-23", is_optional: false, created_at: "2026-11-01T09:00:00Z" },
-  { id: "eeee0003-0000-4000-8000-000000000003", name: "Independence Day", holiday_date: "2026-08-14", is_optional: false, created_at: "2026-11-01T09:00:00Z" },
-  { id: "eeee0004-0000-4000-8000-000000000004", name: "Iqbal Day", holiday_date: "2026-11-09", is_optional: false, created_at: "2026-11-01T09:00:00Z" },
-  { id: "eeee0005-0000-4000-8000-000000000005", name: "Quaid-e-Azam Day / Christmas Day", holiday_date: "2026-12-25", is_optional: false, created_at: "2026-11-01T09:00:00Z" },
+  { id: "eeee0001-0000-4000-8000-000000000001", name: "Kashmir Solidarity Day", holiday_date: "2026-02-05", is_optional: false, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
+  { id: "eeee0002-0000-4000-8000-000000000002", name: "Pakistan Day", holiday_date: "2026-03-23", is_optional: false, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
+  { id: "eeee0003-0000-4000-8000-000000000003", name: "Independence Day", holiday_date: "2026-08-14", is_optional: false, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
+  { id: "eeee0004-0000-4000-8000-000000000004", name: "Iqbal Day", holiday_date: "2026-11-09", is_optional: false, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
+  { id: "eeee0005-0000-4000-8000-000000000005", name: "Quaid-e-Azam Day / Christmas Day", holiday_date: "2026-12-25", is_optional: false, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
 ]
 
 export const demoDocuments: EmployeeDocument[] = [
-  { id: "ffff0001-0000-4000-8000-000000000001", employee_id: EMP.noor, document_type: "contract", file_name: "Employment_Contract_2024.pdf", storage_path: `${EMP.noor}/contract-2024.pdf`, mime_type: "application/pdf", size_bytes: 284_512, uploaded_by: EMP.sana, created_at: "2026-06-15T10:00:00Z" },
-  { id: "ffff0002-0000-4000-8000-000000000002", employee_id: EMP.noor, document_type: "id_card", file_name: "CNIC_Scan.pdf", storage_path: `${EMP.noor}/cnic.pdf`, mime_type: "application/pdf", size_bytes: 96_204, uploaded_by: EMP.sana, created_at: "2026-06-15T10:05:00Z" },
-  { id: "ffff0003-0000-4000-8000-000000000003", employee_id: EMP.abdullah, document_type: "contract", file_name: "Employment_Contract_2020.pdf", storage_path: `${EMP.abdullah}/contract-2020.pdf`, mime_type: "application/pdf", size_bytes: 301_004, uploaded_by: EMP.sana, created_at: "2026-05-02T09:00:00Z" },
-  { id: "ffff0004-0000-4000-8000-000000000004", employee_id: EMP.ayesha, document_type: "certificate", file_name: "AWS_Solutions_Architect.pdf", storage_path: `${EMP.ayesha}/aws-cert.pdf`, mime_type: "application/pdf", size_bytes: 158_720, uploaded_by: EMP.sana, created_at: "2026-07-11T13:30:00Z" },
-  { id: "ffff0005-0000-4000-8000-000000000005", employee_id: EMP.usman, document_type: "payslip", file_name: "Payslip_Nov_2026.pdf", storage_path: `${EMP.usman}/payslip-2026-11.pdf`, mime_type: "application/pdf", size_bytes: 88_410, uploaded_by: EMP.fatima, created_at: "2026-12-01T08:00:00Z" },
+  { id: "ffff0001-0000-4000-8000-000000000001", employee_id: EMP.noor, document_type: "contract", file_name: "Employment_Contract_2024.pdf", storage_path: `${EMP.noor}/contract-2024.pdf`, mime_type: "application/pdf", size_bytes: 284_512, uploaded_by: EMP.sana, created_at: "2026-06-15T10:00:00Z", updated_at: "2026-06-15T10:00:00Z" },
+  { id: "ffff0002-0000-4000-8000-000000000002", employee_id: EMP.noor, document_type: "id_card", file_name: "CNIC_Scan.pdf", storage_path: `${EMP.noor}/cnic.pdf`, mime_type: "application/pdf", size_bytes: 96_204, uploaded_by: EMP.sana, created_at: "2026-06-15T10:05:00Z", updated_at: "2026-06-15T10:05:00Z" },
+  { id: "ffff0003-0000-4000-8000-000000000003", employee_id: EMP.abdullah, document_type: "contract", file_name: "Employment_Contract_2020.pdf", storage_path: `${EMP.abdullah}/contract-2020.pdf`, mime_type: "application/pdf", size_bytes: 301_004, uploaded_by: EMP.sana, created_at: "2026-05-02T09:00:00Z", updated_at: "2026-05-02T09:00:00Z" },
+  { id: "ffff0004-0000-4000-8000-000000000004", employee_id: EMP.ayesha, document_type: "certificate", file_name: "AWS_Solutions_Architect.pdf", storage_path: `${EMP.ayesha}/aws-cert.pdf`, mime_type: "application/pdf", size_bytes: 158_720, uploaded_by: EMP.sana, created_at: "2026-07-11T13:30:00Z", updated_at: "2026-07-11T13:30:00Z" },
+  { id: "ffff0005-0000-4000-8000-000000000005", employee_id: EMP.usman, document_type: "payslip", file_name: "Payslip_Nov_2026.pdf", storage_path: `${EMP.usman}/payslip-2026-11.pdf`, mime_type: "application/pdf", size_bytes: 88_410, uploaded_by: EMP.fatima, created_at: "2026-12-01T08:00:00Z", updated_at: "2026-12-01T08:00:00Z" },
 ]
 
 /** Directory view rows (what the SQL view directory_profiles would return). */
