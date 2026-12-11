@@ -1045,6 +1045,19 @@ export type CompositeTypes<
     ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
     : never
 
+export type AttendanceAdjustment = Tables<"attendance_adjustments">
+export type AttendanceDaily = Tables<"attendance_daily">
+export type AuditLog = Tables<"audit_logs">
+export type Department = Tables<"departments">
+export type DirectoryProfile = Tables<"directory_profiles">
+export type Employee = Tables<"employees">
+export type EmployeeDocument = Tables<"employee_documents">
+export type Holiday = Tables<"holidays">
+export type LeaveBalance = Tables<"leave_balances">
+export type LeaveRequest = Tables<"leave_requests">
+export type LeaveType = Tables<"leave_types">
+export type Location = Tables<"locations">
+
 export const Constants = {
   public: {
     Enums: {
