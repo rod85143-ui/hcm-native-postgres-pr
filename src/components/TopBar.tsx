@@ -7,9 +7,12 @@ import {
   CalendarDays,
   ClipboardCheck,
   Database,
+  History,
   LayoutDashboard,
   Network,
   UserCircle,
+  UserPlus,
+  UserRoundX,
   Users,
 } from "lucide-react"
 import { Avatar } from "@/components/Avatar"
@@ -22,7 +25,10 @@ const mobileNavItems = [
   { href: "/org-chart", label: "Org Chart", icon: Network, exact: false },
   { href: "/attendance", label: "Attendance", icon: CalendarCheck, exact: false },
   { href: "/leave", label: "Leave", icon: CalendarDays, exact: false },
-  { href: "/hr-tasks", label: "HR Tasks", icon: ClipboardCheck, exact: false },
+  { href: "/hr-tasks", label: "HR Tasks", icon: ClipboardCheck, exact: false, hrOnly: true },
+  { href: "/activity-log", label: "Activity Log", icon: History, exact: false, hrOnly: true },
+  { href: "/employees/new", label: "Add Employee", icon: UserPlus, exact: false, hrOnly: true },
+  { href: "/employees/terminate", label: "Terminate Employee", icon: UserRoundX, exact: false, hrOnly: true },
   { href: ESS_PROFILE_PATH, label: "My Profile", icon: UserCircle, exact: false },
 ]
 
@@ -33,6 +39,9 @@ function pageTitle(pathname: string): string {
   if (pathname === "/attendance") return "Attendance"
   if (pathname === "/leave") return "Leave Management"
   if (pathname === "/hr-tasks") return "HR Tasks"
+  if (pathname === "/activity-log") return "Activity Log"
+  if (pathname === "/employees/new") return "Add Employee"
+  if (pathname === "/employees/terminate") return "Terminate Employee"
   if (pathname.startsWith("/profile")) return "My Profile"
   return "HCM Platform"
 }
@@ -46,9 +55,11 @@ export interface SessionUserChip {
 export default function TopBar({
   dataMode,
   user,
+  isHrAdmin = false,
 }: {
   dataMode: "supabase" | "demo"
   user?: SessionUserChip | null
+  isHrAdmin?: boolean
 }) {
   const pathname = usePathname()
   const live = dataMode === "supabase"
@@ -107,7 +118,7 @@ export default function TopBar({
         aria-label="Primary mobile"
         className="flex gap-1 overflow-x-auto border-t border-border px-2 py-2 lg:hidden"
       >
-        {mobileNavItems.map((item) => {
+        {mobileNavItems.filter((item) => !item.hrOnly || isHrAdmin).map((item) => {
           const isActive = item.exact
             ? pathname === item.href
             : pathname === item.href || pathname.startsWith(`${item.href}/`)

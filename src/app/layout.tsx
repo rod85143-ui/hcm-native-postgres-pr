@@ -30,7 +30,11 @@ export default async function RootLayout({
       const directory = await getDirectory()
       const me = directory.find((p) => p.work_email === sessionUser.email)
       user = me
-        ? { name: me.full_name, title: me.title, profilePath: `/profile/${me.id}` }
+        ? {
+            name: me.full_name || sessionUser.email,
+            title: me.title || "Employee",
+            profilePath: `/profile/${me.id}`,
+          }
         : { name: sessionUser.email, title: "Signed in", profilePath: "/" }
     }
   }

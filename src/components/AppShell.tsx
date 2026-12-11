@@ -36,7 +36,7 @@ export default function AppShell({
     <div className="min-h-screen">
       <Sidebar isHrAdmin={isHrAdmin} />
       <div className="flex min-h-screen flex-col lg:pl-64">
-        <TopBar dataMode={dataMode} user={user} />
+        <TopBar dataMode={dataMode} user={user} isHrAdmin={isHrAdmin} />
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
           <div className="mx-auto w-full max-w-7xl">{children}</div>
         </main>
