@@ -98,11 +98,13 @@ the object URL directly → Supabase returns **403**.
 
 ### Post-login role mapping + custom JWT claims
 
-Migration `00009_sso_jwt_hook.sql` installs `public.custom_access_token_hook`:
+Migration `00012_harden_sso_jwt_hook.sql` hardens
+`public.custom_access_token_hook` (originally installed by migration 00009):
 
-- maps the verified corporate email → `employees` row,
+- only maps Azure-provider logins, using the verified email in
+  `claims.email`, to an `employees` row,
 - resolves the role from `user_roles`,
-- injects `user_role`, `employee_id`, `department_id` into every access token.
+- injects `user_role`, `employee_id`, `department_id` into Azure access tokens.
 
 Activate it in **Authentication → Hooks → Customize Access Token (JWT) claims**
 → select `custom_access_token_hook` (or `supabase/config.toml`:

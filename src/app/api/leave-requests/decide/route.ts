@@ -7,10 +7,10 @@ import { getSessionEmployee } from "@/lib/session-employee"
  * Body: { id: uuid, decision: "approved" | "rejected" }
  *
  * The UPDATE runs under the caller's own session, so RLS
- * (`leave_requests_update_manager_or_hr`) authorises the decision: the
- * employee's reporting line or an HR admin. On approval the employee's
- * leave balance is moved from pending to used (service role — the approval
- * above is the authorising event); every write is audited by triggers.
+ * (`leave_requests_update_decider`) authorises the decision: the employee's
+ * reporting line, excluding the requester, or an HR admin. On approval the
+ * employee's leave balance is moved from pending to used (service role — the
+ * approval above is the authorising event); every write is audited by triggers.
  */
 export async function POST(request: Request) {
   const { supabase, employeeId } = await getSessionEmployee()

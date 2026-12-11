@@ -56,7 +56,7 @@ def main():
         run(open(SHIM).read())
         for m in sorted(MIGRATIONS.glob("*.sql")):
             run(open(m).read())
-        check("A1: all 9 migrations applied cleanly", True)
+        check("A1: all migrations applied cleanly", True)
     except Exception as exc:  # noqa: BLE001
         check("A1: migrations failed", False, str(exc)[:400])
         return finish()
@@ -214,16 +214,41 @@ def main():
 
     # ------------------------------------------------ E. JWT hook (HCM-T2)
     event = json.dumps({
-        "user_id": NOOR_USER, "email": "noor.shah@premiumbposolutions.com",
-        "claims": {"sub": NOOR_USER, "role": "authenticated"},
+        "user_id": NOOR_USER,
+        "claims": {
+            "sub": NOOR_USER,
+            "role": "authenticated",
+            "email": "noor.shah@premiumbposolutions.com",
+            "app_metadata": {"provider": "azure"},
+        },
     })
-    out = scalar(f"select (public.custom_access_token_hook(%s) -> 'claims')::text", ) if False else None
+    run("set role supabase_auth_admin;")
     run(f"select (public.custom_access_token_hook('{event}') -> 'claims')::text")
     out = cur.fetchone()[0]
+    run("reset role;")
     ok_claims = (
         '"user_role": "employee"' in out and f'"employee_id": "{NOOR}"' in out
     )
     check("E1: JWT hook injects user_role + employee_id", ok_claims, out[:160])
+
+    non_sso_event = json.dumps({
+        "user_id": NOOR_USER,
+        "claims": {
+            "sub": NOOR_USER,
+            "role": "authenticated",
+            "email": "noor.shah@premiumbposolutions.com",
+            "app_metadata": {"provider": "email"},
+        },
+    })
+    run(
+        f"select (public.custom_access_token_hook('{non_sso_event}') -> 'claims')::text"
+    )
+    non_sso_claims = cur.fetchone()[0]
+    check(
+        "E2: non-Azure provider receives no mapped claims",
+        '"employee_id"' not in non_sso_claims and '"user_role"' not in non_sso_claims,
+        non_sso_claims[:160],
+    )
 
     return finish()
 
