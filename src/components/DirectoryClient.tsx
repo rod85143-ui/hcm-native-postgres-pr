@@ -5,7 +5,7 @@ import Link from "next/link"
 import { Building2, Mail, MapPin, Search, Users } from "lucide-react"
 import { Avatar } from "@/components/Avatar"
 import { StatusPill } from "@/components/StatusPill"
-import type { DirectoryProfile } from "@/types/database.types"
+import type { DirectoryProfile } from "@/lib/data"
 
 const ALL = "all"
 

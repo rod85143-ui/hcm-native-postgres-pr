@@ -27,7 +27,7 @@ import type {
   AttendanceAdjustment,
   AuditLog,
   Department,
-  DirectoryProfile,
+  DirectoryProfile as DirectoryProfileRow,
   Employee,
   EmployeeDocument,
   Holiday,
@@ -36,6 +36,44 @@ import type {
   LeaveType,
   Location,
 } from "@/types/database.types"
+
+export type DirectoryProfile = Omit<
+  DirectoryProfileRow,
+  "id" | "employee_code" | "full_name" | "title" | "work_email" | "employment_status"
+> & {
+  id: string
+  employee_code: string
+  full_name: string
+  title: string
+  work_email: string
+  employment_status: NonNullable<DirectoryProfileRow["employment_status"]>
+}
+
+function normalizeDirectoryProfile(row: DirectoryProfileRow): DirectoryProfile | null {
+  if (
+    !row.id ||
+    !row.employee_code ||
+    !row.full_name ||
+    !row.title ||
+    !row.work_email ||
+    !row.employment_status
+  ) {
+    return null
+  }
+  return {
+    ...row,
+    id: row.id,
+    employee_code: row.employee_code,
+    full_name: row.full_name,
+    title: row.title,
+    work_email: row.work_email,
+    employment_status: row.employment_status,
+  }
+}
+
+const demoDirectory = demoDirectoryProfiles
+  .map(normalizeDirectoryProfile)
+  .filter((profile): profile is DirectoryProfile => profile !== null)
 
 export interface OrgNode {
   id: string
@@ -113,8 +151,12 @@ export interface DashboardStats {
 async function directoryMap(
   supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
 ) {
-  const { data } = await supabase.from("directory_profiles").select("*")
-  return new Map<string, DirectoryProfile>((data ?? []).map((p) => [p.id, p]))
+  const { data, error } = await supabase.from("directory_profiles").select("*")
+  if (error) throw new Error(`directory_profiles: ${error.message}`)
+  const profiles = (data ?? [])
+    .map(normalizeDirectoryProfile)
+    .filter((profile): profile is DirectoryProfile => profile !== null)
+  return new Map<string, DirectoryProfile>(profiles.map((profile) => [profile.id, profile]))
 }
 
 function buildOrgTree(profiles: DirectoryProfile[]): OrgNode[] {
@@ -151,9 +193,11 @@ export async function getDirectory(): Promise<DirectoryProfile[]> {
       .select("*")
       .order("full_name")
     if (error) throw new Error(`directory_profiles: ${error.message}`)
-    return data
+    return (data ?? [])
+      .map(normalizeDirectoryProfile)
+      .filter((profile): profile is DirectoryProfile => profile !== null)
   }
-  return [...demoDirectoryProfiles].sort((a, b) =>
+  return [...demoDirectory].sort((a, b) =>
     a.full_name.localeCompare(b.full_name),
   )
 }
@@ -235,7 +279,7 @@ export async function getEmployeeDetail(
   // Demo mode
   const employee = demoEmployees.find((e) => e.id === employeeId)
   if (!employee) return null
-  const directory = demoDirectoryProfiles
+  const directory = demoDirectory
   const manager = employee.manager_id
     ? directory.find((d) => d.id === employee.manager_id) ?? null
     : null
@@ -298,14 +342,14 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     }
   }
   return {
-    totalEmployees: demoDirectoryProfiles.length,
-    activeEmployees: demoDirectoryProfiles.filter(
+    totalEmployees: demoDirectory.length,
+    activeEmployees: demoDirectory.filter(
       (p) => p.employment_status === "active",
     ).length,
-    onLeaveEmployees: demoDirectoryProfiles.filter(
+    onLeaveEmployees: demoDirectory.filter(
       (p) => p.employment_status === "on_leave",
     ).length,
-    departments: new Set(demoDirectoryProfiles.map((p) => p.department_id)).size,
+    departments: new Set(demoDirectory.map((p) => p.department_id)).size,
     locations: demoLocations.length,
     pendingLeaveRequests: demoLeaveRequests.filter((r) => r.status === "pending").length,
     dataMode: "demo",
@@ -347,7 +391,7 @@ export async function getAttendance(): Promise<AttendanceRow[]> {
       }
     })
   }
-  const byId = new Map(demoDirectoryProfiles.map((p) => [p.id, p]))
+  const byId = new Map(demoDirectory.map((p) => [p.id, p]))
   return demoAttendance
     .map((r) => ({
       ...r,
@@ -398,7 +442,7 @@ export async function getLeaveManagement(): Promise<LeaveManagementData> {
       dataMode: "supabase",
     }
   }
-  const byId = new Map(demoDirectoryProfiles.map((p) => [p.id, p]))
+  const byId = new Map(demoDirectory.map((p) => [p.id, p]))
   const nameOf = (id: string) => byId.get(id)?.full_name ?? "Unknown employee"
   const typeOf = (id: string) =>
     demoLeaveTypes.find((t) => t.id === id)?.name ?? "Unknown"
@@ -485,7 +529,7 @@ export async function getHrTasks(): Promise<HrTasksData> {
       dataMode: "supabase",
     }
   }
-  const integrity = computeIntegrity(demoDirectoryProfiles)
+  const integrity = computeIntegrity(demoDirectory)
   return {
     auditLogs: demoAuditLogs,
     integrity,
@@ -524,7 +568,7 @@ export async function getAttendanceApprovals(): Promise<AttendanceApprovalsData>
       dataMode: "supabase",
     }
   }
-  const byId = new Map(demoDirectoryProfiles.map((p) => [p.id, p]))
+  const byId = new Map(demoDirectory.map((p) => [p.id, p]))
   return {
     rows: [...demoAttendanceAdjustments]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
@@ -718,7 +762,7 @@ export async function getDashboardData(): Promise<DashboardData> {
   }
 
   // Demo mode — same derivations over the bundled fixture.
-  const profiles = demoDirectoryProfiles
+  const profiles = demoDirectory
   const byId = new Map(profiles.map((profile) => [profile.id, profile]))
   const nameOf = (id: string) => byId.get(id)?.full_name ?? "Unknown employee"
   const typeOf = (id: string) =>
