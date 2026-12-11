@@ -15,10 +15,12 @@ export default function AppShell({
   children,
   dataMode,
   user,
+  isHrAdmin = false,
 }: {
   children: React.ReactNode
   dataMode: "supabase" | "demo"
   user?: SessionUserChip | null
+  isHrAdmin?: boolean
 }) {
   const pathname = usePathname()
 
@@ -32,7 +34,7 @@ export default function AppShell({
 
   return (
     <div className="min-h-screen">
-      <Sidebar />
+      <Sidebar isHrAdmin={isHrAdmin} />
       <div className="flex min-h-screen flex-col lg:pl-64">
         <TopBar dataMode={dataMode} user={user} />
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">

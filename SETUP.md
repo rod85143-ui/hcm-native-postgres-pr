@@ -16,20 +16,21 @@ hcm-platform/
 │   ├── app/                    # dashboard, /directory, /org-chart, /profile/[id],
 │   │   └── api/documents/[id]/signed-url   # signed-URL endpoint
 │   ├── lib/                    # data-access layer + Supabase clients
-│   └── types/database.types.ts # generated-style TS definitions (HCM-T5)
+│   └── types/database.types.ts # Supabase TypeScript definitions (HCM-T5)
 ├── supabase/
-│   ├── migrations/00001…00010  # versioned SQL (DDL, RLS, view, audit, indexes,
+│   ├── migrations/00001…00019  # versioned SQL (DDL, RLS, view, audit, indexes,
 │   │                           #   org validation, storage, JWT hook,
 │   │                           #   attendance approvals)
 │   ├── seed.sql                # staging fixture (1 exec, 2 managers, 5 employees)
 │   ├── seed_attendance.sql    # attendance_daily + leave requests + audit history (idempotent)
 │   ├── seed_attendance_approvals.sql # regularisation demo requests (3 pending, 2 decided)
-│   ├── demo_user_roles.sql    # maps the two demo login accounts → roles
+│   ├── seed_entra_test_users.sql # optional staging-only Ahsan/Ameed employee records
+│   ├── demo_user_roles.sql    # maps Entra team + optional HR review accounts
 │   └── local_shim.sql          # local test shim only (NOT for Supabase)
 ├── etl/                        # Python ETL (audit → clean → load → validate → reconcile)
 │   └── sample_legacy_data/     # sample legacy HR exports (with dirty rows)
 └── scripts/
-    ├── validate_migrations.py   # 17-check local acceptance harness (real Postgres)
+    ├── validate_migrations.py   # local acceptance harness (real Postgres)
     └── run_etl_local.py        # boots local Postgres, runs ETL twice (idempotency)
 ```
 
@@ -48,6 +49,7 @@ hcm-platform/
    Vault) — keys needed per environment:
    - `NEXT_PUBLIC_SUPABASE_URL` (Project URL)
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY` (anon/public key)
+   - `SUPABASE_SERVICE_ROLE_KEY` (server-only API routes; never expose to the browser)
    - `HCM_DATABASE_URL` (pooled DB connection string, ETL only)
 
 ### Deploy the schema
@@ -71,11 +73,19 @@ psql "$HCM_DATABASE_URL" -f supabase/seed_attendance_approvals.sql  # regularisa
 Migration `00008_storage.sql` automatically creates the private
 `employee-documents` bucket (**public = false**, 50 MB cap, PDF/PNG/JPG only)
 with Storage RLS policies: reads limited to the file owner
-(path prefix = the caller's `employee_id`) and `hr_admin`.
+(first path folder = the caller's `employee_id`) and `hr_admin`.
 
-**Verify (T1 acceptance):** upload a file via Dashboard → Storage (or the app),
-generate a signed URL — it downloads. Strip the `?token=…` query and request
-the object URL directly → Supabase returns **403**.
+Keep the seeded UI demo database separate from the ETL target. For a full ETL
+load, use a fresh database with migrations applied but no `seed.sql` or
+attendance seed files; seeded demo employees and balances would distort raw
+source reconciliation.
+
+**Verify (T1 acceptance):** upload an object under
+`<employee_id>/<filename>` in the private bucket and open it through the app's
+short-lived signed URL. Then request the object URL without its token and record
+the actual HTTP status returned by this Supabase project. Unauthorized private
+object responses may be 400, 403, or 404 depending on the Storage endpoint;
+retain the observed status rather than assuming 403.
 
 ---
 
@@ -94,11 +104,13 @@ the object URL directly → Supabase returns **403**.
    - Azure Tenant URL: `https://login.microsoftonline.com/<tenant-id>/v2.0`
 4. **Authentication → URL Configuration**:
    - Site URL: `https://hcm-staging.vercel.app` (your Vercel domain)
-   - Redirect URLs: add your Vercel domain + `http://localhost:3000/**`
+   - Redirect URLs: add `https://hcm-staging.vercel.app/auth/callback` and
+     `http://localhost:3000/auth/callback`
 
 ### Post-login role mapping + custom JWT claims
 
-Migration `00012_harden_sso_jwt_hook.sql` hardens
+Migrations `00012_harden_sso_jwt_hook.sql` and
+`00018_harden_sso_claim_mapping.sql` harden
 `public.custom_access_token_hook` (originally installed by migration 00009):
 
 - only maps Azure-provider logins, using the verified email in
@@ -115,41 +127,43 @@ enabled = true
 uri = "pg-functions://postgres/public/custom_access_token_hook"
 ```
 
-### Wire the two demo accounts
+### Map Entra test accounts
 
-For each SSO-enabled colleague, insert a `user_roles` row once their auth user
-exists (first SSO login creates it):
+The app's `/auth/callback` verifies the Azure provider and employee email,
+creates a default `employee` mapping on first SSO login, then refreshes the
+session so the JWT hook can include the mapping. After applying `seed.sql` to a
+staging test project, optionally run `supabase/seed_entra_test_users.sql` to
+add Ahsan Ali and Ameed Qureshi. This is a staging-only fixture; do not apply it
+to production or the ETL target.
 
-```sql
--- find the auth user created by the first SSO login
-select u.id, u.email from auth.users u where u.email like '%@premiumbposolutions.com';
+Noor, Abdullah, Ahsan, and Ameed must each complete one Entra sign-in so their
+Supabase Auth users are created. Then run `supabase/demo_user_roles.sql` to
+assign Noor/Ahsan employee roles, Abdullah manager role, and Ameed the
+`hr_admin` testing role. `hr_admin` can access confidential HR data. Sign out
+and back in after running the script so Ameed receives the updated role claim.
+Sana remains an optional HR review account.
 
--- map it to an employee + role
-insert into public.user_roles (user_id, employee_id, role)
-values ('<auth-user-id>', '<employee-uuid>', 'hr_admin')   -- or 'employee' / 'manager'
-on conflict (user_id) do update set role = excluded.role;
+```bash
+psql "$HCM_DATABASE_URL" -f supabase/demo_user_roles.sql
 ```
 
-**Verify (T2 acceptance):** log in with both team accounts on staging; decode
-the JWT at <https://jwt.io> — it shows `user_role`, `employee_id`,
-`department_id`.
+**Verify (T2 acceptance):** sign in with each configured Entra test account.
+Inspect the session's decoded claims locally (do not paste live tokens into a
+third-party decoder); confirm `user_role`, `employee_id`, and `department_id`.
 
-### 2b. Demo review accounts (password sign-in, no SSO required)
+### 2b. Optional HR review account (password sign-in)
 
-For the sprint review you don't need Entra wiring — the login page has a
-**“Sign in with demo account”** form (email + password, regular Supabase
-Auth). Create the two review users once:
+The login page also has a **“Sign in with demo account”** form for a separate
+password-based HR review account. The team accounts Noor and Abdullah should
+use Corporate SSO for acceptance testing. Create Sana's review account once:
 
 1. Dashboard → **Authentication → Users → Add user**
-   * `noor.shah@premiumbposolutions.com` — employee scope (create & confirm)
    * `sana.malik@premiumbposolutions.com` — HR admin scope
-2. Dashboard → **SQL Editor** → run `supabase/demo_user_roles.sql`
-   (maps Sana → `hr_admin`, Noor → `employee` in `user_roles`; the JWT hook
-   picks the roles up on next login).
+2. Dashboard → **SQL Editor** → run `supabase/demo_user_roles.sql` after the
+   corresponding auth users exist.
 
-Sign in as **Noor** to show an employee's RLS scope (own attendance, own
-leave), then as **Sana** to show the full HR view (all employees, audit
-trail, balance adjustments that write audited diffs).
+Sign in as **Noor** and **Abdullah** through Entra to verify employee/manager
+scope. Use **Sana** only for the separate HR review view.
 
 ---
 
@@ -158,7 +172,7 @@ trail, balance adjustments that write audited diffs).
 ```bash
 cd hcm-platform
 npm install
-cp .env.example .env.local    # fill NEXT_PUBLIC_SUPABASE_URL / ANON_KEY
+cp .env.example .env.local    # fill URL, anon key, and server-only service role key
 npm run dev                  # http://localhost:3000
 ```
 
@@ -169,15 +183,20 @@ npm run dev                  # http://localhost:3000
 - **Live mode**: signed-in users read from `directory_profiles` / tables
   under their RLS scope (all read policies are `to authenticated`, so the
   top-bar pill shows “Demo data” until you sign in at `/login`).
-- **Screens**: Dashboard (interactive graphs: attendance trend vs the 90%
-  target, headcount by department; approvals inbox), Directory, Org Chart,
+- **Screens**: ESS Dashboard (attendance flags, leave/request summaries,
+  approvals inbox), Directory, Org Chart,
   **Attendance** (`/attendance` — trend + status-mix charts, daily punch
   records, and the **regularisation approval workflow**: employees request a
   correction, managers/HR approve or reject it — approving updates
   `attendance_daily` and writes an audited diff), **Leave Management**
   (`/leave` — requests with inline approve/reject, balances, holidays),
-  **HR Tasks** (`/hr-tasks` — hierarchy integrity checks, immutable audit
-  trail, audited balance adjustments), and the ESS **Profile**.
+  **HR Tasks** (`/hr-tasks` — hierarchy integrity checks and audited balance
+  adjustments), **Activity Log** (`/activity-log` — HR-only audit history),
+  **Add Employee** (`/employees/new`), **Terminate Employee**
+  (`/employees/terminate`), and the ESS **Profile**. Employee creation and
+  termination are HR-admin-only; termination retains the employee record and
+  requires atomic direct-report reassignment when needed. The database audit
+  trigger records both operations.
 - Approval endpoints (live mode, all writes RLS-scoped):
   - `POST /api/attendance-approvals` — raise a regularisation request (self)
   - `POST /api/attendance-approvals/decide` — approve/reject (manager/HR;
@@ -185,8 +204,9 @@ npm run dev                  # http://localhost:3000
   - `POST /api/leave-requests/decide` — approve/reject leave (manager/HR;
     approval moves the days from pending to used on the balance)
 - The ESS **Document Viewer** fetches `GET /api/documents/<id>/signed-url`,
-  which calls `storage.createSignedUrl('employee-documents', path)` (1 h
-  expiry). Owner/HR isolation is enforced by Storage RLS.
+  which calls `storage.createSignedUrl('employee-documents', path)` (5-minute
+  expiry). Store `storage_path` relative to the bucket, e.g.
+  `<employee_id>/contract.pdf`. Owner/HR isolation is enforced by Storage RLS.
 
 ### Regenerate TypeScript types after schema changes (HCM-T5)
 
@@ -200,6 +220,9 @@ npx supabase gen types typescript \
 
 ## 4. Python ETL (HCM-T6 / T7 / T10)
 
+Run full loads against a fresh, migration-only database. Do not apply `seed.sql`
+or the attendance seed files to the ETL target before loading.
+
 ```bash
 cd hcm-platform
 pip install -r etl/requirements.txt      # pandas, psycopg2-binary, python-dotenv
@@ -208,18 +231,27 @@ export HCM_DATABASE_URL="postgresql://postgres.<ref>:<pwd>@<region>.pooler.supab
 export HCM_LEGACY_DATA_DIR=./etl/sample_legacy_data   # real HR exports go here
 
 python -m etl.run_etl --audit-only   # T6: write exception_log.md/.csv, load nothing
-python -m etl.run_etl               # full pipeline: audit → clean → load → validate → reconcile
+# Full load requires an approved etl_signoff.json tied to hashes of all six CSVs.
+python -m etl.run_etl --signoff-file ./etl_signoff.json
 ```
+
+See [`etl/README.md`](etl/README.md) for the required approval JSON format and
+hash generation steps. Invalid-email employees and invalid source dates/balances
+are reported in quarantine outputs; no database connection is opened if
+approval is missing or does not match the current source files.
 
 Sample dataset: 31 roster rows — 10 original (with the planted dirty rows for
 the exception log) plus **20 clean hires (EMP-0011…EMP-0030)** across AI &
-Revenue Operations, People & Culture, and Finance. After `seed.sql` + ETL the
-staging directory shows ~30 employees.
+Revenue Operations, People & Culture, and Finance. After a full ETL load in a
+seed-free database, the directory shows the imported employees; quarantined
+rows are listed separately for HR review.
 
 Pipeline order (HCM-T7): `locations → departments → employees →
 employee_confidential → leave_balances → holidays` — all deterministic
 `INSERT … ON CONFLICT` UPSERTs keyed on `employee_code` / natural keys, so an
-immediate re-run produces **0 errors and 0 duplicate records**.
+immediate re-run produces no row or audit deltas. T10 may still flag raw-source
+mismatches caused by quarantined rows; review those exceptions before accepting
+the reconciliation.
 
 Outputs land in `etl/outputs/`:
 
@@ -230,11 +262,11 @@ Outputs land in `etl/outputs/`:
 | `reconciliation_report.md` | T10 legacy-vs-staging parity (headcount, departments, balances) |
 
 Cleaning rules (each corresponds to an exception-log entry):
-duplicate employee codes → keep ISO-date canonical row; non-corporate emails →
-row excluded pending HR confirmation; orphan manager refs → loaded with
-`manager_id NULL` + flagged; mixed date formats → ISO-normalized (day-first);
-negative balances → clamped to 0; over-subscribed `used_days` → clamped to
-entitlement+carryover.
+duplicate employee codes → choose a row with an actually parsed hire date
+(latest parsed date wins); invalid corporate emails and unparseable hire dates →
+quarantine pending HR confirmation; orphan manager refs → `manager_id NULL` +
+flagged; mixed/ambiguous dates → day-first parse with ambiguous values flagged;
+invalid opening balances → exclude and report without clamping.
 
 ---
 
@@ -245,7 +277,9 @@ entitlement+carryover.
    framework auto-detected).
 3. Environment variables (Production + Preview):
    `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   (staging values for the Preview environment, prod project keys for Production).
+   (staging values for Preview, prod project keys for Production), and
+   `SUPABASE_SERVICE_ROLE_KEY` (server-only; use the matching project's key in
+   each environment).
 4. Add `https://<your-vercel-domain>` to Supabase *Authentication → URL
    Configuration → Redirect URLs*.
 5. Custom domain `hcm.premiumbposolutions.com`: Vercel → Project → Domains →
@@ -257,7 +291,7 @@ entitlement+carryover.
 
 ```bash
 pip install pgserver psycopg2-binary    # embedded Postgres for the harness
-python scripts/validate_migrations.py   # 17/17 checks must pass
+python scripts/validate_migrations.py   # all acceptance checks must pass
 python scripts/run_etl_local.py         # ETL twice → idempotency PASS
 ```
 
@@ -265,16 +299,16 @@ Ticket → check mapping:
 
 | Ticket | Verified by |
 |---|---|
-| HCM-T1 storage | A-series + Storage section above (signed URL OK / direct 403) |
-| HCM-T2 SSO/JWT | `custom_access_token_hook` test E1; jwt.io decode |
+| HCM-T1 storage | A-series + Storage section above; retain actual direct-request status |
+| HCM-T2 SSO/JWT | `custom_access_token_hook` tests; inspect decoded claims locally |
 | HCM-T3 DDL | A1 — all migrations apply cleanly with FKs, enums, timestamps |
 | HCM-T4 RLS | B1–B6 — employee sees 0 peer `employee_confidential`, full directory |
 | HCM-T5 types/seed | demo mode UI + `tsc --noEmit`; regenerate against staging |
 | HCM-T6 audit | `etl/outputs/exception_log.md` (10 planted dirty rows caught) |
-| HCM-T7 ETL | run 2 → 0 errors, 0 duplicates |
+| HCM-T7 ETL | run 2 → no row/audit deltas; T10 mismatch review is separate |
 | HCM-T8 org chart | C1–C3 — 0 circular loops, 0 orphans; indexes in `00006` |
-| HCM-T9 audit logs | D1–D3 — JSONB before/after diff with `auth.uid()`; UPDATE denied |
-| HCM-T10 reconciliation | `reconciliation_report.md` — 100% numeric parity |
+| HCM-T9 audit logs | D1–D6 — JSONB diff, sensitive fields masked, atomic approval, writes denied |
+| HCM-T10 reconciliation | `reconciliation_report.md` — raw-source reconciliation with exclusions/clamps listed |
 
 ---
 
@@ -284,6 +318,6 @@ Ticket → check mapping:
 |---|---|
 | App shows “Demo data” pill | `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` missing in `.env.local` (restart dev server after edit) |
 | Directory empty with “Live Postgres” pill | user is not authenticated (`/login`) or no employees seeded — run `seed.sql` / ETL |
-| Signed URL returns 403 | file path must be `employee-documents/<employee_id>/...`; check Storage RLS + `employee_id` claim in the JWT |
+| Signed URL fails | use a bucket-relative path `<employee_id>/...`; check Storage RLS + `employee_id` claim in the JWT |
 | ETL `permission denied` | you used the direct (5432) URL with a role that lacks table grants — use the pooled URL / postgres role |
 | `supabase db push` says project has drift | run `supabase db diff` first; migrations were authored to apply to a fresh project |

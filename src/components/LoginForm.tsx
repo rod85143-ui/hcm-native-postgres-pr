@@ -25,7 +25,8 @@ export default function LoginForm() {
     const { error: oauthError } = await supabase.auth.signInWithOAuth({
       provider: "azure",
       options: {
-        redirectTo: `${window.location.origin}/`,
+        redirectTo: `${window.location.origin}/auth/callback?next=%2F`,
+        scopes: "email",
       },
     })
     if (oauthError) {
@@ -137,7 +138,7 @@ export default function LoginForm() {
                   autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="noor.shah@premiumbposolutions.com"
+                  placeholder="sana.malik@premiumbposolutions.com"
                   className="h-10 w-full rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition placeholder:text-muted focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
                 />
               </div>
@@ -171,9 +172,8 @@ export default function LoginForm() {
                 Sign in with demo account
               </button>
               <p className="text-[11px] leading-relaxed text-muted">
-                Team review accounts: <strong>Noor Hassan Shah</strong> (employee
-                scope) and <strong>Sana Malik</strong> (HR admin scope). Create them
-                once in Supabase Dashboard → Authentication → Users — see
+                Team accounts Noor and Abdullah should use Corporate SSO. The
+                optional password review account is Sana Malik (HR admin); see
                 SETUP.md §2b.
               </p>
             </form>

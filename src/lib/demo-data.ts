@@ -24,7 +24,6 @@ import type {
 // Deterministic fixture UUIDs (also used in supabase/seed.sql).
 const LOC = {
   khi: "11111111-1111-4111-8111-111111111111",
-  lhe: "22222222-2222-4222-8222-222222222222",
 }
 const DEP = {
   exec: "33333333-3333-4333-8333-333333333333",
@@ -51,14 +50,13 @@ const LT = {
 
 export const demoLocations: Location[] = [
   { id: LOC.khi, code: "KHI-HQ", name: "Karachi Head Office", city: "Karachi", country: "Pakistan", is_active: true, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
-  { id: LOC.lhe, code: "LHE-01", name: "Lahore Branch", city: "Lahore", country: "Pakistan", is_active: true, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
 ]
 
 export const demoDepartments: Department[] = [
   { id: DEP.exec, code: "EXEC", name: "Executive", parent_id: null, location_id: LOC.khi, head_employee_id: EMP.khan, is_active: true, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
   { id: DEP.rev, code: "REVOPS", name: "AI & Revenue Operations", parent_id: DEP.exec, location_id: LOC.khi, head_employee_id: EMP.abdullah, is_active: true, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
   { id: DEP.ppl, code: "PPL", name: "People & Culture", parent_id: DEP.exec, location_id: LOC.khi, head_employee_id: EMP.sana, is_active: true, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
-  { id: DEP.fin, code: "FIN", name: "Finance", parent_id: DEP.exec, location_id: LOC.lhe, head_employee_id: EMP.fatima, is_active: true, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
+  { id: DEP.fin, code: "FIN", name: "Finance", parent_id: DEP.exec, location_id: LOC.khi, head_employee_id: EMP.fatima, is_active: true, created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z" },
 ]
 
 export const demoEmployees: Employee[] = [
@@ -89,7 +87,7 @@ export const demoEmployees: Employee[] = [
   {
     id: EMP.ayesha, employee_code: "EMP-0004", first_name: "Ayesha", last_name: "Siddiqui",
     work_email: "ayesha.siddiqui@premiumbposolutions.com", personal_email: null, phone: "+92 300 1110004",
-    title: "AI Solutions Architect", department_id: DEP.rev, manager_id: EMP.abdullah, location_id: LOC.lhe,
+    title: "AI Solutions Architect", department_id: DEP.rev, manager_id: EMP.abdullah, location_id: LOC.khi,
     employment_status: "active", hire_date: "2023-02-01", termination_date: null,
     date_of_birth: "1991-11-08", avatar_url: null,
     created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z",
@@ -105,7 +103,7 @@ export const demoEmployees: Employee[] = [
   {
     id: EMP.bilal, employee_code: "EMP-0006", first_name: "Bilal", last_name: "Ahmed",
     work_email: "bilal.ahmed@premiumbposolutions.com", personal_email: null, phone: "+92 300 1110006",
-    title: "HR Business Partner", department_id: DEP.ppl, manager_id: EMP.sana, location_id: LOC.lhe,
+    title: "HR Business Partner", department_id: DEP.ppl, manager_id: EMP.sana, location_id: LOC.khi,
     employment_status: "active", hire_date: "2024-01-08", termination_date: null,
     date_of_birth: "1993-05-14", avatar_url: null,
     created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z",
@@ -121,7 +119,7 @@ export const demoEmployees: Employee[] = [
   {
     id: EMP.usman, employee_code: "EMP-0008", first_name: "Usman", last_name: "Tariq",
     work_email: "usman.tariq@premiumbposolutions.com", personal_email: null, phone: "+92 300 1110008",
-    title: "Quality Assurance Analyst", department_id: DEP.ppl, manager_id: EMP.sana, location_id: LOC.lhe,
+    title: "Quality Assurance Analyst", department_id: DEP.ppl, manager_id: EMP.sana, location_id: LOC.khi,
     employment_status: "on_leave", hire_date: "2023-09-18", termination_date: null,
     date_of_birth: "1996-03-30", avatar_url: null,
     created_at: "2026-11-01T09:00:00Z", updated_at: "2026-11-01T09:00:00Z",
@@ -158,11 +156,11 @@ export const demoHolidays: Holiday[] = [
 ]
 
 export const demoDocuments: EmployeeDocument[] = [
-  { id: "ffff0001-0000-4000-8000-000000000001", employee_id: EMP.noor, document_type: "contract", file_name: "Employment_Contract_2024.pdf", storage_path: `employee-documents/${EMP.noor}/contract-2024.pdf`, mime_type: "application/pdf", size_bytes: 284_512, uploaded_by: EMP.sana, created_at: "2026-06-15T10:00:00Z" },
-  { id: "ffff0002-0000-4000-8000-000000000002", employee_id: EMP.noor, document_type: "id_card", file_name: "CNIC_Scan.pdf", storage_path: `employee-documents/${EMP.noor}/cnic.pdf`, mime_type: "application/pdf", size_bytes: 96_204, uploaded_by: EMP.sana, created_at: "2026-06-15T10:05:00Z" },
-  { id: "ffff0003-0000-4000-8000-000000000003", employee_id: EMP.abdullah, document_type: "contract", file_name: "Employment_Contract_2020.pdf", storage_path: `employee-documents/${EMP.abdullah}/contract-2020.pdf`, mime_type: "application/pdf", size_bytes: 301_004, uploaded_by: EMP.sana, created_at: "2026-05-02T09:00:00Z" },
-  { id: "ffff0004-0000-4000-8000-000000000004", employee_id: EMP.ayesha, document_type: "certificate", file_name: "AWS_Solutions_Architect.pdf", storage_path: `employee-documents/${EMP.ayesha}/aws-cert.pdf`, mime_type: "application/pdf", size_bytes: 158_720, uploaded_by: EMP.sana, created_at: "2026-07-11T13:30:00Z" },
-  { id: "ffff0005-0000-4000-8000-000000000005", employee_id: EMP.usman, document_type: "payslip", file_name: "Payslip_Nov_2026.pdf", storage_path: `employee-documents/${EMP.usman}/payslip-2026-11.pdf`, mime_type: "application/pdf", size_bytes: 88_410, uploaded_by: EMP.fatima, created_at: "2026-12-01T08:00:00Z" },
+  { id: "ffff0001-0000-4000-8000-000000000001", employee_id: EMP.noor, document_type: "contract", file_name: "Employment_Contract_2024.pdf", storage_path: `${EMP.noor}/contract-2024.pdf`, mime_type: "application/pdf", size_bytes: 284_512, uploaded_by: EMP.sana, created_at: "2026-06-15T10:00:00Z" },
+  { id: "ffff0002-0000-4000-8000-000000000002", employee_id: EMP.noor, document_type: "id_card", file_name: "CNIC_Scan.pdf", storage_path: `${EMP.noor}/cnic.pdf`, mime_type: "application/pdf", size_bytes: 96_204, uploaded_by: EMP.sana, created_at: "2026-06-15T10:05:00Z" },
+  { id: "ffff0003-0000-4000-8000-000000000003", employee_id: EMP.abdullah, document_type: "contract", file_name: "Employment_Contract_2020.pdf", storage_path: `${EMP.abdullah}/contract-2020.pdf`, mime_type: "application/pdf", size_bytes: 301_004, uploaded_by: EMP.sana, created_at: "2026-05-02T09:00:00Z" },
+  { id: "ffff0004-0000-4000-8000-000000000004", employee_id: EMP.ayesha, document_type: "certificate", file_name: "AWS_Solutions_Architect.pdf", storage_path: `${EMP.ayesha}/aws-cert.pdf`, mime_type: "application/pdf", size_bytes: 158_720, uploaded_by: EMP.sana, created_at: "2026-07-11T13:30:00Z" },
+  { id: "ffff0005-0000-4000-8000-000000000005", employee_id: EMP.usman, document_type: "payslip", file_name: "Payslip_Nov_2026.pdf", storage_path: `${EMP.usman}/payslip-2026-11.pdf`, mime_type: "application/pdf", size_bytes: 88_410, uploaded_by: EMP.fatima, created_at: "2026-12-01T08:00:00Z" },
 ]
 
 /** Directory view rows (what the SQL view directory_profiles would return). */
@@ -268,7 +266,7 @@ export const demoAttendanceAdjustments: AttendanceAdjustment[] = [
     requested_first_in: "09:00",
     requested_last_out: "17:45",
     requested_minutes_worked: 525,
-    reason: "Device outage at the Lahore branch; worked remotely that day.",
+    reason: "Device outage at the Karachi office; worked remotely that day.",
     status: "pending",
     decided_by: null,
     decided_at: null,

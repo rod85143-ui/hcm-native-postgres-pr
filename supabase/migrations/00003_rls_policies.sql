@@ -15,20 +15,43 @@
 -- ---------------------------------------------------------------------------
 create or replace function public.jwt_role()
 returns public.app_role
-language sql stable
+language sql
+stable
+security definer
+set search_path = ''
 as $$
   select coalesce(
     nullif(auth.jwt() ->> 'user_role', '')::public.app_role,
-    'employee'
+    (
+      select ur.role
+      from public.user_roles ur
+      where ur.user_id = auth.uid()
+    ),
+    'employee'::public.app_role
   );
 $$;
 
 create or replace function public.jwt_employee_id()
 returns uuid
-language sql stable
+language sql
+stable
+security definer
+set search_path = ''
 as $$
-  select nullif(auth.jwt() ->> 'employee_id', '')::uuid;
+  select coalesce(
+    nullif(auth.jwt() ->> 'employee_id', '')::uuid,
+    (
+      select ur.employee_id
+      from public.user_roles ur
+      where ur.user_id = auth.uid()
+    )
+  );
 $$;
+
+revoke execute on function public.jwt_role() from public, anon;
+revoke execute on function public.jwt_employee_id() from public, anon;
+grant execute on function public.jwt_role() to authenticated, service_role;
+grant execute on function public.jwt_employee_id() to authenticated, service_role;
 
 create or replace function public.jwt_department_id()
 returns uuid
@@ -55,7 +78,10 @@ $$;
 -- anywhere in the reporting chain (self + reporting line scope).
 create or replace function public.is_reporting_line(target_employee uuid)
 returns boolean
-language plpgsql stable
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, public
 as $$
 declare
   session_emp uuid := public.jwt_employee_id();
@@ -82,6 +108,9 @@ begin
 end;
 $$;
 
+revoke execute on function public.is_reporting_line(uuid) from public, anon;
+grant execute on function public.is_reporting_line(uuid) to authenticated, service_role;
+
 -- ---------------------------------------------------------------------------
 -- locations / departments / leave_types / leave_policies / holidays
 -- reference data: readable by all authenticated, writable by HR only
@@ -93,6 +122,7 @@ create policy "locations_select_authenticated"
 create policy "locations_write_hr_admin"
   on public.locations for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 create policy "departments_select_authenticated"
@@ -102,6 +132,7 @@ create policy "departments_select_authenticated"
 create policy "departments_write_hr_admin"
   on public.departments for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 create policy "leave_types_select_authenticated"
@@ -111,6 +142,7 @@ create policy "leave_types_select_authenticated"
 create policy "leave_types_write_hr_admin"
   on public.leave_types for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 create policy "leave_policies_select_authenticated"
@@ -120,6 +152,7 @@ create policy "leave_policies_select_authenticated"
 create policy "leave_policies_write_hr_admin"
   on public.leave_policies for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 create policy "holidays_select_authenticated"
@@ -129,17 +162,26 @@ create policy "holidays_select_authenticated"
 create policy "holidays_write_hr_admin"
   on public.holidays for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 -- ---------------------------------------------------------------------------
--- employees: directory-readable by all authenticated staff; writes by HR.
+-- employees: self/reporting line/HR/finance can read; writes by HR.
 -- Self-update is allowed by policy but restricted to safe columns
 -- (personal_email, phone, avatar_url) by trigger
 -- guard_employee_protected_columns in migration 00001.
 -- ---------------------------------------------------------------------------
 create policy "employees_select_authenticated"
   on public.employees for select
-  to authenticated using (true);
+  to authenticated
+  using (
+    auth.uid() is not null
+    and (
+      public.is_reporting_line(id)
+      or public.is_hr_admin()
+      or public.is_finance_admin()
+    )
+  );
 
 create policy "employees_insert_hr_admin"
   on public.employees for insert
@@ -171,6 +213,7 @@ create policy "confidential_select_hr_finance_self"
 create policy "confidential_write_hr_admin"
   on public.employee_confidential for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 -- ---------------------------------------------------------------------------
@@ -207,6 +250,7 @@ create policy "user_roles_select_self_or_hr"
 create policy "user_roles_write_hr_admin"
   on public.user_roles for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 -- ---------------------------------------------------------------------------
@@ -220,6 +264,7 @@ create policy "leave_balances_select_scoped"
 create policy "leave_balances_write_hr_admin"
   on public.leave_balances for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 -- ---------------------------------------------------------------------------
@@ -256,6 +301,7 @@ create policy "punches_select_scoped"
 create policy "punches_write_hr_admin"
   on public.attendance_raw_punches for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
 create policy "attendance_daily_select_scoped"
@@ -266,4 +312,5 @@ create policy "attendance_daily_select_scoped"
 create policy "attendance_daily_write_hr_admin"
   on public.attendance_daily for all
   to authenticated
+  using (public.is_hr_admin())
   with check (public.is_hr_admin());

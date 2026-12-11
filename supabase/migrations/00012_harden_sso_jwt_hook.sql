@@ -21,16 +21,21 @@ begin
 
   v_user_email := claims ->> 'email';
 
-  select e.id, e.department_id
+  select e.id, e.department_id, e.employment_status
     into v_employee
     from public.employees e
    where pg_catalog.lower(e.work_email) = pg_catalog.lower(v_user_email)
    limit 1;
 
+  if v_employee.id is null or v_employee.employment_status = 'terminated' then
+    return event;
+  end if;
+
   select ur.role
     into v_role
     from public.user_roles ur
    where ur.user_id = (event ->> 'user_id')::uuid
+     and ur.employee_id = v_employee.id
    limit 1;
 
   if v_role is null then

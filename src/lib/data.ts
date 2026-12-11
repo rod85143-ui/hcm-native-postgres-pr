@@ -557,7 +557,12 @@ export interface DashboardEvent {
 export interface DashboardData {
   stats: DashboardStats
   userName: string | null
+  employeeId: string | null
   trend: DashboardTrendPoint[]
+  attendanceRows: AttendanceRow[]
+  leaveRequests: LeaveRequestWithName[]
+  leaveBalances: LeaveBalanceWithName[]
+  attendanceRequests: AttendanceAdjustmentRow[]
   attendanceRate: number
   rateDelta: number
   newHiresThisYear: number
@@ -608,7 +613,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       directoryMap(supabase),
       supabase
         .from("attendance_daily")
-        .select("work_date, status")
+        .select("*")
         .order("work_date", { ascending: false })
         .limit(2000),
       getAttendanceApprovals(),
@@ -619,7 +624,16 @@ export async function getDashboardData(): Promise<DashboardData> {
     ])
 
     const profiles = [...directory.values()]
-    const trend = buildTrend(attendance.data ?? [])
+    if (attendance.error) throw new Error(`attendance_daily: ${attendance.error.message}`)
+    const attendanceRows: AttendanceRow[] = (attendance.data ?? []).map((r) => {
+      const profile = directory.get(r.employee_id)
+      return {
+        ...r,
+        employee_name: profile?.full_name ?? "Unknown employee",
+        department: profile?.department ?? null,
+      }
+    })
+    const trend = buildTrend(attendanceRows)
     const attendanceRate =
       trend.length > 0 ? trend[trend.length - 1].rate : 0
     const prevRate = trend.length > 1 ? trend[trend.length - 2].rate : attendanceRate
@@ -640,7 +654,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       on_leave: "#8b5cf6",
     }
     const statusCounts = new Map<string, number>()
-    for (const r of attendance.data ?? []) {
+    for (const r of attendanceRows) {
       const s = r.status ?? "unknown"
       statusCounts.set(s, (statusCounts.get(s) ?? 0) + 1)
     }
@@ -678,7 +692,12 @@ export async function getDashboardData(): Promise<DashboardData> {
     return {
       stats,
       userName: me ? me.full_name.split(" ")[0] : null,
+      employeeId: me?.id ?? null,
       trend,
+      attendanceRows,
+      leaveRequests: requests.requests,
+      leaveBalances: requests.balances,
+      attendanceRequests: adjustments.rows,
       attendanceRate,
       rateDelta: Math.round((attendanceRate - prevRate) * 10) / 10,
       newHiresThisYear,
@@ -700,7 +719,26 @@ export async function getDashboardData(): Promise<DashboardData> {
 
   // Demo mode — same derivations over the bundled fixture.
   const profiles = demoDirectoryProfiles
-  const trend = buildTrend(demoAttendance)
+  const byId = new Map(profiles.map((profile) => [profile.id, profile]))
+  const nameOf = (id: string) => byId.get(id)?.full_name ?? "Unknown employee"
+  const typeOf = (id: string) =>
+    demoLeaveTypes.find((t) => t.id === id)?.name ?? "Unknown"
+  const attendanceRows: AttendanceRow[] = demoAttendance.map((row) => ({
+    ...row,
+    employee_name: nameOf(row.employee_id),
+    department: byId.get(row.employee_id)?.department ?? null,
+  }))
+  const leaveRequests: LeaveRequestWithName[] = demoLeaveRequests.map((row) => ({
+    ...row,
+    employee_name: nameOf(row.employee_id),
+    leave_type_name: typeOf(row.leave_type_id),
+  }))
+  const leaveBalances: LeaveBalanceWithName[] = demoLeaveBalances.map((row) => ({
+    ...row,
+    employee_name: nameOf(row.employee_id),
+    leave_type_name: typeOf(row.leave_type_id),
+  }))
+  const trend = buildTrend(attendanceRows)
   const attendanceRate = trend.length > 0 ? trend[trend.length - 1].rate : 0
   const prevRate = trend.length > 1 ? trend[trend.length - 2].rate : attendanceRate
 
@@ -718,27 +756,21 @@ export async function getDashboardData(): Promise<DashboardData> {
     on_leave: "#8b5cf6",
   }
   const statusCounts = new Map<string, number>()
-  for (const r of demoAttendance) {
+  for (const r of attendanceRows) {
     const s = r.status ?? "unknown"
     statusCounts.set(s, (statusCounts.get(s) ?? 0) + 1)
   }
 
-  const byId = new Map(demoDirectoryProfiles.map((p) => [p.id, p]))
-  const nameOf = (id: string) => byId.get(id)?.full_name ?? "Unknown employee"
-  const typeOf = (id: string) =>
-    demoLeaveTypes.find((t) => t.id === id)?.name ?? "Unknown"
-
-  const pendingLeave = demoLeaveRequests
+  const pendingLeave = leaveRequests
     .filter((r) => r.status === "pending")
-    .map((r) => ({ ...r, employee_name: nameOf(r.employee_id), leave_type_name: typeOf(r.leave_type_id) }))
     .slice(0, 8)
-  const pendingAttendance = demoAttendanceAdjustments
-    .filter((r) => r.status === "pending")
-    .map((r) => ({
+  const attendanceRequests: AttendanceAdjustmentRow[] = demoAttendanceAdjustments.map((r) => ({
       ...r,
       employee_name: nameOf(r.employee_id),
       department: byId.get(r.employee_id)?.department ?? null,
     }))
+  const pendingAttendance = attendanceRequests
+    .filter((r) => r.status === "pending")
     .slice(0, 8)
 
   const events: DashboardEvent[] = [
@@ -771,7 +803,14 @@ export async function getDashboardData(): Promise<DashboardData> {
       dataMode: "demo",
     },
     userName: "Noor Hassan",
+    employeeId: profiles.find((profile) =>
+      profile.work_email === "noor.shah@premiumbposolutions.com"
+    )?.id ?? null,
     trend,
+    attendanceRows,
+    leaveRequests,
+    leaveBalances,
+    attendanceRequests,
     attendanceRate,
     rateDelta: Math.round((attendanceRate - prevRate) * 10) / 10,
     newHiresThisYear: demoEmployees.filter((e) => e.hire_date >= "2026-01-01").length,

@@ -9,7 +9,7 @@ Internal HCM platform for **Premium BPO Solutions**.
 npm install && npm run dev     # http://localhost:3000 — renders fixture data
 ```
 
-Dashboard (interactive graphs + approvals inbox) → `/` ·
+ESS Dashboard (attendance flags, leave balances + approvals inbox) → `/` ·
 Employee Directory → `/directory` · Org Chart → `/org-chart` ·
 Attendance (charts + regularisation approvals) → `/attendance` ·
 Leave Management (approve / reject) → `/leave` ·
@@ -52,7 +52,10 @@ pipeline and Vercel.
 ## Verify everything
 
 ```bash
-python scripts/validate_migrations.py   # 17 acceptance checks vs real Postgres
-python scripts/run_etl_local.py        # ETL idempotency (run twice → 0 dupes)
+python scripts/validate_migrations.py   # migration, RLS, audit, and org checks
+python scripts/run_etl_local.py        # fresh DB, local sample sign-off, ETL twice
 npx tsc --noEmit && npm run lint       # frontend type & lint gates
 ```
+
+The local ETL harness uses an isolated database and temporary outputs. For a
+real import, use a fresh, migration-only database; do not seed demo rows first.

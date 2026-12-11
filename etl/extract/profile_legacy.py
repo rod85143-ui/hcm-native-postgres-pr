@@ -99,11 +99,38 @@ def _is_parseable(value: str) -> bool:
     return False
 
 
+def _is_ambiguous_day_month(value: str) -> bool:
+    parts = re.split(r"[/.-]", (value or "").strip())
+    if len(parts) != 3 or len(parts[2]) != 4:
+        return False
+    try:
+        first, second = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    return 1 <= first <= 12 and 1 <= second <= 12
+
+
+def _masked(value: str) -> str:
+    value = (value or "").strip()
+    return f"***{value[-4:]}" if value else ""
+
+
 def audit_master_roster(roster, exc: ExceptionLog) -> None:
     codes = roster["employee_code"].str.strip()
 
+    for _, row in roster[codes.eq("")].iterrows():
+        exc.add(
+            "master_roster.csv",
+            f"row={row.name + 2}",
+            "missing_employee_code",
+            "",
+            "Employee code is required to identify the employee and resolve "
+            "reporting relationships",
+            "row quarantined from load",
+        )
+
     # 1) duplicate employee codes
-    for code in sorted(codes[codes.duplicated()].unique()):
+    for code in sorted(codes[codes.ne("") & codes.duplicated()].unique()):
         dupes = roster[codes == code]
         for _, row in dupes.iterrows():
             exc.add(
@@ -111,24 +138,28 @@ def audit_master_roster(roster, exc: ExceptionLog) -> None:
                 f"employee_code={code} hire_date={row['hire_date']}",
                 "duplicate_employee_code",
                 code,
-                "Keep the row with ISO hire_date and most recent job title; "
-                "drop the redundant duplicate",
-                "deduplicated (kept canonical row)",
+                "Prefer a row with a valid corporate email and a successfully "
+                "parsed hire date; among parsed dates, keep the latest. "
+                "Quarantine other copies for HR review",
+                "duplicate candidates profiled; one retained and the others quarantined",
             )
 
     # 2) invalid corporate emails
+    referenced_manager_codes = set(roster["manager_code"].fillna("").str.strip())
     for _, row in roster.iterrows():
         email = (row["work_email"] or "").strip().lower()
         if not EMAIL_RE.match(email):
+            is_manager = row["employee_code"].strip() in referenced_manager_codes
             exc.add(
                 "master_roster.csv",
                 f"employee_code={row['employee_code']}",
                 "invalid_corporate_email",
                 row["work_email"],
                 f"Must be a valid @{CORPORATE_EMAIL_DOMAIN} mailbox; personal "
-                "domains rejected. Employee excluded from load until HR "
-                "confirms the corporate address",
-                "row excluded from employees load (pending HR confirmation)",
+                "domains rejected. Keep the complete source row in quarantine "
+                "until HR confirms the corporate address",
+                "row quarantined and reported; not loaded"
+                + ("; referenced as a manager in source" if is_manager else ""),
             )
 
     # 3) orphan manager references
@@ -150,21 +181,72 @@ def audit_master_roster(roster, exc: ExceptionLog) -> None:
     for _, row in roster.iterrows():
         for col in ("hire_date", "termination_date"):
             value = (row[col] or "").strip()
+            if not value and col == "hire_date":
+                exc.add(
+                    "master_roster.csv",
+                    f"employee_code={row['employee_code']} column={col}",
+                    "missing_hire_date",
+                    "",
+                    "Hire date is required; confirm the source record with HR",
+                    "row quarantined from load",
+                )
+                continue
             if not value:
                 continue
-            if not _is_iso(value):
-                note = "" if _is_parseable(value) else " (unparseable)"
+            if not _is_parseable(value):
+                exc.add(
+                    "master_roster.csv",
+                    f"employee_code={row['employee_code']} column={col}",
+                    "unparseable_hire_date" if col == "hire_date"
+                    else "unparseable_termination_date",
+                    value,
+                    "Confirm the source date with HR; do not infer an invalid date",
+                    "hire-date row quarantined from load" if col == "hire_date"
+                    else "termination date retained as NULL",
+                )
+            elif not _is_iso(value):
                 exc.add(
                     "master_roster.csv",
                     f"employee_code={row['employee_code']} column={col}",
                     "mixed_date_format",
                     value,
                     "Normalize to ISO yyyy-mm-dd using day-first parsing "
-                    "(d/m/Y — Pakistan convention); reject unparseable values",
-                    f"normalized{note}",
+                    "(d/m/Y — Pakistan convention)",
+                    "normalized",
+                )
+            if _is_ambiguous_day_month(value):
+                exc.add(
+                    "master_roster.csv",
+                    f"employee_code={row['employee_code']} column={col}",
+                    "ambiguous_day_month_date",
+                    value,
+                    "Day-first convention selected; HR must confirm values where "
+                    "both day and month are 1-12",
+                    "parsed day-first and flagged",
                 )
 
-    # 5) inactive manager referenced by active staff
+    # 5) Profile duplicate confidential identifiers without writing the full
+    #    government ID or bank account into the exception log.
+    for column, issue in (
+        ("national_id", "duplicate_national_id"),
+        ("bank_iban", "duplicate_bank_iban"),
+    ):
+        values = roster[column].fillna("").astype(str).str.strip()
+        normalized = values.str.upper().str.replace(r"[\s-]", "", regex=True)
+        duplicated = normalized.ne("") & normalized.duplicated(keep=False)
+        for index in normalized[duplicated].index:
+            row = roster.loc[index]
+            exc.add(
+                "master_roster.csv",
+                f"employee_code={row['employee_code']} column={column}",
+                issue,
+                _masked(normalized.loc[index]),
+                f"Investigate duplicate {column} values with HR/Finance; "
+                "do not merge employee records",
+                "flagged for review; no automatic change",
+            )
+
+    # 6) inactive manager referenced by active staff
     by_code = {
         r["employee_code"].strip(): r for _, r in roster.iterrows()
     }
@@ -210,17 +292,17 @@ def audit_leave_balances(balances, exc: ExceptionLog) -> None:
             exc.add(
                 "leave_balances.csv", ref, "negative_leave_balance",
                 f"entitled={entitled} carried={carried} used={used}",
-                "Negative balances are invalid; clamp to 0 and ask HR to "
-                "verify the source ledger entry",
-                "clamped to 0",
+                "Do not alter an opening ledger balance; quarantine and request "
+                "a corrected source ledger entry",
+                "excluded from load; raw amount retained for reconciliation",
             )
         elif used > entitled + carried:
             exc.add(
                 "leave_balances.csv", ref, "conflicting_leave_balance",
                 f"used={used} > entitled+carried={entitled + carried}",
-                "Over-subscription beyond entitlement; clamp used to "
-                "entitlement+carried and flag for payroll review",
-                "clamped to entitled+carried",
+                "Do not alter an opening ledger balance; quarantine and request "
+                "a corrected source ledger entry",
+                "excluded from load; raw amount retained for reconciliation",
             )
 
 

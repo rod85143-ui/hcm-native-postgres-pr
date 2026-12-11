@@ -7,9 +7,12 @@ import {
   CalendarCheck,
   CalendarDays,
   ClipboardCheck,
+  History,
   LayoutDashboard,
   Network,
   UserCircle,
+  UserPlus,
+  UserRoundX,
   Users,
 } from "lucide-react"
 import { cn } from "@/lib/cn"
@@ -23,11 +26,14 @@ const navItems = [
   { href: "/org-chart", label: "Org Chart", icon: Network, exact: false },
   { href: "/attendance", label: "Attendance", icon: CalendarCheck, exact: false },
   { href: "/leave", label: "Leave Management", icon: CalendarDays, exact: false },
-  { href: "/hr-tasks", label: "HR Tasks", icon: ClipboardCheck, exact: false },
+  { href: "/hr-tasks", label: "HR Tasks", icon: ClipboardCheck, exact: false, hrOnly: true },
+  { href: "/activity-log", label: "Activity Log", icon: History, exact: false, hrOnly: true },
+  { href: "/employees/new", label: "Add Employee", icon: UserPlus, exact: false, hrOnly: true },
+  { href: "/employees/terminate", label: "Terminate Employee", icon: UserRoundX, exact: false, hrOnly: true },
   { href: ESS_PROFILE_PATH, label: "My Profile", icon: UserCircle, exact: false },
 ]
 
-export default function Sidebar() {
+export default function Sidebar({ isHrAdmin = false }: { isHrAdmin?: boolean }) {
   const pathname = usePathname()
 
   return (
@@ -45,7 +51,7 @@ export default function Sidebar() {
 
       {/* Primary nav */}
       <nav aria-label="Primary" className="flex-1 space-y-1 px-3 py-4">
-        {navItems.map((item) => {
+        {navItems.filter((item) => !item.hrOnly || isHrAdmin).map((item) => {
           const isActive = item.exact
             ? pathname === item.href
             : pathname === item.href || pathname.startsWith(`${item.href}/`)

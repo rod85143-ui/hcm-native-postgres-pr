@@ -3,30 +3,30 @@ EMP-0001,Ahmed,Raza Khan,ahmed.khan@premiumbposolutions.com,,+92 300 1110001,Chi
 EMP-0002,Muhammad,Abdullah,muhammad.abdullah@premiumbposolutions.com,,+92 300 1110002,Head of AI & Revenue Operations,REVOPS,EMP-0001,KHI-HQ,active,2020-03-01,,42201-1234567-2,PK36SCBL0000001123456702,420000
 EMP-0003,Noor Hassan,Shah,noor.shah@premiumbposolutions.com,nshah.personal@gmail.com,+92 300 1110003,Data & Analytics Engineer,REVOPS,EMP-0002,KHI-HQ,active,10/06/2024,,42201-1234567-3,PK36SCBL0000001123456703,145000
 EMP-0003,Noor Hassan,Shah,noor.shah@premiumbposolutions.com,,+92 300 1110003,Data Analytics Engineer,REVOPS,EMP-0002,KHI-HQ,active,2024-06-10,,42201-1234567-3,PK36SCBL0000001123456703,145000
-EMP-0004,Ayesha,Siddiqui,ayesha.siddiqui@premiumbposolutions.com,,+92 300 1110004,AI Solutions Architect,REVOPS,EMP-0002,LHE-01,active,2023-02-01,,42201-1234567-4,PK36SCBL0000001123456704,240000
+EMP-0004,Ayesha,Siddiqui,ayesha.siddiqui@premiumbposolutions.com,,+92 300 1110004,AI Solutions Architect,REVOPS,EMP-0002,KHI-HQ,active,2023-02-01,,42201-1234567-4,PK36SCBL0000001123456704,240000
 EMP-0005,Sana,Malik,sana.malik@premiumbposolutions.com,,+92 300 1110005,Head of People & Culture,PPL,EMP-0001,KHI-HQ,active,2021-08-16,,42201-1234567-5,PK36SCBL0000001123456705,380000
-EMP-0006,Bilal,Ahmed,bilal.ahmed@gmail.com,,+92 300 1110006,HR Business Partner,PPL,EMP-0005,LHE-01,active,08/01/2024,,42201-1234567-6,PK36SCBL0000001123456706,160000
+EMP-0006,Bilal,Ahmed,bilal.ahmed@gmail.com,,+92 300 1110006,HR Business Partner,PPL,EMP-0005,KHI-HQ,active,08/01/2024,,42201-1234567-6,PK36SCBL0000001123456706,160000
 EMP-0007,Fatima,Khan,fatima.khan@premiumbposolutions.com,,+92 300 1110007,Payroll & Finance Specialist,FIN,EMP-0001,KHI-HQ,active,2022-10-03,,42201-1234567-7,PK36SCBL0000001123456707,175000
-EMP-0008,Usman,Tariq,usman.tariq@premiumbposolutions.com,,+92 300 1110008,Quality Assurance Analyst,PPL,EMP-9999,LHE-01,on_leave,2023-09-18,,42201-1234567-8,PK36SCBL0000001123456708,150000
+EMP-0008,Usman,Tariq,usman.tariq@premiumbposolutions.com,,+92 300 1110008,Quality Assurance Analyst,PPL,EMP-9999,KHI-HQ,on_leave,2023-09-18,,42201-1234567-8,PK36SCBL0000001123456708,150000
 EMP-0009,Zainab,Iqbal,zainab.iqbal@premiumbposolutions.com,,+92 300 1110009,Accounts Officer,FIN,EMP-0001,KHI-HQ,terminated,12/03/2023,2025-11-30,42201-1234567-9,PK36SCBL0000001123456709,140000
 EMP-0010,Daniyal,Rao,daniyal.rao@premiumbposolutions.com,,+92 300 1110010,Recruitment Associate,PPL,EMP-0005,KHI-HQ,probation,2026-02-15,,42201-1234567-0,PK36SCBL0000001123456710,120000
 EMP-0011,Hamza,Sheikh,hamza.sheikh@premiumbposolutions.com,,+92 300 1110011,Machine Learning Engineer,REVOPS,EMP-0002,KHI-HQ,probation,2026-02-15,,42201-1234567-1,PK36SCBL0000001123456711,165000
-EMP-0012,Rabia,Anwar,rabia.anwar@premiumbposolutions.com,,+92 300 1110012,Data Analyst,REVOPS,EMP-0002,LHE-01,active,2025-01-20,,42201-1234567-2,PK36SCBL0000001123456712,135000
+EMP-0012,Rabia,Anwar,rabia.anwar@premiumbposolutions.com,,+92 300 1110012,Data Analyst,REVOPS,EMP-0002,KHI-HQ,active,2025-01-20,,42201-1234567-2,PK36SCBL0000001123456712,135000
 EMP-0013,Kamran,Butt,kamran.butt@premiumbposolutions.com,,+92 300 1110013,BI Developer,REVOPS,EMP-0003,KHI-HQ,active,2024-11-04,,42201-1234567-3,PK36SCBL0000001123456713,140000
 EMP-0014,Hira,Nawaz,hira.nawaz@premiumbposolutions.com,,+92 300 1110014,Junior Data Analyst,REVOPS,EMP-0003,KHI-HQ,active,2026-04-01,,42201-1234567-4,PK36SCBL0000001123456714,95000
 EMP-0015,Owais,Munir,owais.munir@premiumbposolutions.com,,+92 300 1110015,Data Engineer,REVOPS,EMP-0003,KHI-HQ,active,2025-06-16,,42201-1234567-5,PK36SCBL0000001123456715,150000
-EMP-0016,Sadia,Rehman,sadia.rehman@premiumbposolutions.com,,+92 300 1110016,NLP Engineer,REVOPS,EMP-0004,LHE-01,active,2025-03-10,,42201-1234567-6,PK36SCBL0000001123456716,175000
-EMP-0017,Talha,Mahmood,talha.mahmood@premiumbposolutions.com,,+92 300 1110017,Prompt Engineer,REVOPS,EMP-0004,LHE-01,active,2026-01-12,,42201-1234567-7,PK36SCBL0000001123456717,130000
+EMP-0016,Sadia,Rehman,sadia.rehman@premiumbposolutions.com,,+92 300 1110016,NLP Engineer,REVOPS,EMP-0004,KHI-HQ,active,2025-03-10,,42201-1234567-6,PK36SCBL0000001123456716,175000
+EMP-0017,Talha,Mahmood,talha.mahmood@premiumbposolutions.com,,+92 300 1110017,Prompt Engineer,REVOPS,EMP-0004,KHI-HQ,active,2026-01-12,,42201-1234567-7,PK36SCBL0000001123456717,130000
 EMP-0018,Mahnoor,Aslam,mahnoor.aslam@premiumbposolutions.com,,+92 300 1110018,Talent Acquisition Specialist,PPL,EMP-0005,KHI-HQ,active,2024-08-19,,42201-1234567-8,PK36SCBL0000001123456718,115000
 EMP-0019,Faizan,Qureshi,faizan.qureshi@premiumbposolutions.com,,+92 300 1110019,HR Operations Associate,PPL,EMP-0005,KHI-HQ,active,2025-09-01,,42201-1234567-9,PK36SCBL0000001123456719,105000
-EMP-0020,Rida,Farooq,rida.farooq@premiumbposolutions.com,,+92 300 1110020,Learning & Development Officer,PPL,EMP-0005,LHE-01,active,2024-05-22,,42201-1234567-0,PK36SCBL0000001123456720,120000
+EMP-0020,Rida,Farooq,rida.farooq@premiumbposolutions.com,,+92 300 1110020,Learning & Development Officer,PPL,EMP-0005,KHI-HQ,active,2024-05-22,,42201-1234567-0,PK36SCBL0000001123456720,120000
 EMP-0021,Areeba,Junaid,areeba.junaid@premiumbposolutions.com,,+92 300 1110021,Compensation & Benefits Analyst,PPL,EMP-0005,KHI-HQ,active,2025-11-17,,42201-1234567-1,PK36SCBL0000001123456721,125000
-EMP-0022,Shoaib,Mirza,shoaib.mirza@premiumbposolutions.com,,+92 300 1110022,HR Coordinator,PPL,EMP-0006,LHE-01,active,2026-03-02,,42201-1234567-2,PK36SCBL0000001123456722,90000
+EMP-0022,Shoaib,Mirza,shoaib.mirza@premiumbposolutions.com,,+92 300 1110022,HR Coordinator,PPL,EMP-0006,KHI-HQ,active,2026-03-02,,42201-1234567-2,PK36SCBL0000001123456722,90000
 EMP-0023,Nida,Baig,nida.baig@premiumbposolutions.com,,+92 300 1110023,Senior Accountant,FIN,EMP-0007,KHI-HQ,active,2023-07-24,,42201-1234567-3,PK36SCBL0000001123456723,155000
-EMP-0024,Asim,Chaudhry,asim.chaudhry@premiumbposolutions.com,,+92 300 1110024,Tax Consultant,FIN,EMP-0007,LHE-01,on_leave,2024-02-05,,42201-1234567-4,PK36SCBL0000001123456724,145000
+EMP-0024,Asim,Chaudhry,asim.chaudhry@premiumbposolutions.com,,+92 300 1110024,Tax Consultant,FIN,EMP-0007,KHI-HQ,on_leave,2024-02-05,,42201-1234567-4,PK36SCBL0000001123456724,145000
 EMP-0025,Mehak,Zafar,mehak.zafar@premiumbposolutions.com,,+92 300 1110025,Payroll Officer,FIN,EMP-0007,KHI-HQ,active,2025-04-14,,42201-1234567-5,PK36SCBL0000001123456725,110000
 EMP-0026,Waleed,Hussain,waleed.hussain@premiumbposolutions.com,,+92 300 1110026,Accounts Receivable Specialist,FIN,EMP-0007,KHI-HQ,active,2026-06-08,,42201-1234567-6,PK36SCBL0000001123456726,100000
-EMP-0027,Aiman,Tariq,aiman.tariq@premiumbposolutions.com,,+92 300 1110027,Quality Assurance Specialist,PPL,EMP-0005,LHE-01,active,2025-08-11,,42201-1234567-7,PK36SCBL0000001123456727,105000
+EMP-0027,Aiman,Tariq,aiman.tariq@premiumbposolutions.com,,+92 300 1110027,Quality Assurance Specialist,PPL,EMP-0005,KHI-HQ,active,2025-08-11,,42201-1234567-7,PK36SCBL0000001123456727,105000
 EMP-0028,Farrukh,Alam,farrukh.alam@premiumbposolutions.com,,+92 300 1110028,Revenue Operations Analyst,REVOPS,EMP-0002,KHI-HQ,active,2025-02-27,,42201-1234567-8,PK36SCBL0000001123456728,125000
 EMP-0029,Javeria,Sattar,javeria.sattar@premiumbposolutions.com,,+92 300 1110029,Analytics Intern,REVOPS,EMP-0003,KHI-HQ,probation,2026-07-06,,42201-1234567-9,PK36SCBL0000001123456729,60000
-EMP-0030,Bushra,Kamal,bushra.kamal@premiumbposolutions.com,,+92 300 1110030,Finance Systems Associate,FIN,EMP-0007,LHE-01,active,2024-10-14,,42201-1234567-0,PK36SCBL0000001123456730,115000
+EMP-0030,Bushra,Kamal,bushra.kamal@premiumbposolutions.com,,+92 300 1110030,Finance Systems Associate,FIN,EMP-0007,KHI-HQ,active,2024-10-14,,42201-1234567-0,PK36SCBL0000001123456730,115000

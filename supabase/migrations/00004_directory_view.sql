@@ -1,11 +1,10 @@
 -- =============================================================================
--- HCM-T4: Read-only directory_profiles view for all authenticated active
--- staff (name, title, department, manager, email, avatar). security_invoker
--- so employees-table RLS still applies.
+-- HCM-T4: Read-only directory_profiles view for authenticated active staff
+-- (name, title, department, manager, email, avatar).
 -- =============================================================================
 
 create or replace view public.directory_profiles
-with (security_invoker = true, security_barrier = true) as
+with (security_invoker = false, security_barrier = true) as
 select
   e.id,
   e.employee_code,
@@ -22,7 +21,12 @@ select
 from public.employees e
 left join public.departments d on d.id = e.department_id
 left join public.locations   l on l.id = e.location_id
-left join public.employees   m on m.id = e.manager_id;
+left join public.employees   m on m.id = e.manager_id
+where e.employment_status <> 'terminated'
+  and auth.uid() is not null;
 
 comment on view public.directory_profiles is
-  'Read-only directory for all authenticated active staff (HCM-T4).';
+  'Read-only directory for authenticated active staff (HCM-T4).';
+
+revoke all privileges on public.directory_profiles from anon;
+grant select on public.directory_profiles to authenticated;

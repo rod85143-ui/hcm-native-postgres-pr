@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic"
 /**
  * GET /api/documents/:id/signed-url
  *
- * Live mode: looks the document up in employee_documents and issues a 1-hour
+ * Live mode: looks the document up in employee_documents and issues a 5-minute
  * signed URL from the "employee-documents" Storage bucket.
  * Demo mode (Supabase env not configured): returns a simulated payload so the
  * DocumentViewer flow is demonstrable end to end.
@@ -32,7 +32,7 @@ export async function GET(
 
     const { data, error: signError } = await supabase.storage
       .from("employee-documents")
-      .createSignedUrl(doc.storage_path, 3600)
+      .createSignedUrl(doc.storage_path, 300)
 
     if (signError || !data?.signedUrl) {
       return NextResponse.json(
@@ -41,7 +41,7 @@ export async function GET(
       )
     }
 
-    return NextResponse.json({ url: data.signedUrl, expiresIn: 3600 })
+    return NextResponse.json({ url: data.signedUrl, expiresIn: 300 })
   }
 
   // Demo mode — simulated signed URL.
@@ -51,8 +51,8 @@ export async function GET(
   }
 
   return NextResponse.json({
-    url: `https://demo.supabase.co/storage/v1/object/sign/${doc.storage_path}?token=simulated`,
-    expiresIn: 3600,
+    url: `https://demo.supabase.co/storage/v1/object/sign/employee-documents/${doc.storage_path}?token=simulated`,
+    expiresIn: 300,
     simulate: true,
   })
 }

@@ -44,7 +44,10 @@ class Loader:
             values %s
             on conflict (code) do update set
               name = excluded.name, city = excluded.city,
-              country = excluded.country, updated_at = now()
+              country = excluded.country
+            where (locations.name, locations.city, locations.country)
+              is distinct from
+              (excluded.name, excluded.city, excluded.country)
             """,
             rows,
         )
@@ -63,8 +66,9 @@ class Loader:
             insert into public.departments (code, name, location_id)
             values %s
             on conflict (code) do update set
-              name = excluded.name, location_id = excluded.location_id,
-              updated_at = now()
+              name = excluded.name, location_id = excluded.location_id
+            where (departments.name, departments.location_id)
+              is distinct from (excluded.name, excluded.location_id)
             """,
             rows,
         )
@@ -78,10 +82,11 @@ class Loader:
                 self.cur,
                 """
                 update public.departments d
-                   set parent_id = p.id, updated_at = now()
+                   set parent_id = p.id
                 from (values %s) as v(parent_code, child_code)
                 join public.departments p on p.code = v.parent_code
                 where d.code = v.child_code
+                  and d.parent_id is distinct from p.id
                 """,
                 parents,
             )
@@ -124,26 +129,46 @@ class Loader:
               location_id = excluded.location_id,
               employment_status = excluded.employment_status,
               hire_date = excluded.hire_date,
-              termination_date = excluded.termination_date,
-              updated_at = now()
+              termination_date = excluded.termination_date
+            where (employees.first_name, employees.last_name,
+                   employees.work_email, employees.personal_email,
+                   employees.phone, employees.title, employees.department_id,
+                   employees.location_id, employees.employment_status,
+                   employees.hire_date, employees.termination_date)
+              is distinct from
+                  (excluded.first_name, excluded.last_name,
+                   excluded.work_email, excluded.personal_email,
+                   excluded.phone, excluded.title, excluded.department_id,
+                   excluded.location_id, excluded.employment_status,
+                   excluded.hire_date, excluded.termination_date)
             """,
             rows,
         )
         # resolve manager links by employee_code (self-referencing FK)
-        mgr_rows = [
-            (r["manager_code"].strip(), r["employee_code"].strip())
-            for _, r in roster.iterrows()
-            if (r["manager_code"] or "").strip()
-        ]
+        source_codes = set(roster["employee_code"].astype(str).str.strip())
+        mgr_rows = []
+        for _, r in roster.iterrows():
+            manager_code = (r["manager_code"] or "").strip()
+            if manager_code and manager_code not in source_codes:
+                log_json(
+                    self.logger, "WARNING", stage="load",
+                    issue="manager_not_present_in_loadable_source",
+                    employee_code=r["employee_code"], manager_code=manager_code,
+                    action="manager_id cleared",
+                )
+                manager_code = ""
+            mgr_rows.append((manager_code or None, r["employee_code"].strip()))
         if mgr_rows:
             execute_values(
                 self.cur,
                 """
                 update public.employees e
-                   set manager_id = m.id, updated_at = now()
+                   set manager_id = m.id
                 from (values %s) as v(manager_code, employee_code)
-                join public.employees m on m.employee_code = v.manager_code
+                left join public.employees m
+                  on m.employee_code = v.manager_code
                 where e.employee_code = v.employee_code
+                  and e.manager_id is distinct from m.id
                 """,
                 mgr_rows,
             )
@@ -167,8 +192,13 @@ class Loader:
             on conflict (employee_id) do update set
               national_id = excluded.national_id,
               bank_iban = excluded.bank_iban,
-              base_salary = excluded.base_salary,
-              updated_at = now()
+              base_salary = excluded.base_salary
+            where (employee_confidential.national_id,
+                   employee_confidential.bank_iban,
+                   employee_confidential.base_salary)
+              is distinct from
+                  (excluded.national_id, excluded.bank_iban,
+                   excluded.base_salary)
             """,
             rows,
         )
@@ -186,8 +216,9 @@ class Loader:
             insert into public.leave_types (code, name, is_paid)
             values %s
             on conflict (code) do update set
-              name = excluded.name, is_paid = excluded.is_paid,
-              updated_at = now()
+              name = excluded.name, is_paid = excluded.is_paid
+            where (leave_types.name, leave_types.is_paid)
+              is distinct from (excluded.name, excluded.is_paid)
             """,
             rows,
         )
@@ -197,10 +228,16 @@ class Loader:
         rows = []
         for _, r in balances.iterrows():
             if r["employee_code"] not in employee_ids:
-                continue  # excluded row (invalid email / missing employee)
+                raise ValueError(
+                    f"Opening balance references unloaded employee "
+                    f"{r['employee_code']}"
+                )
             type_id = leave_type_ids.get(r["leave_type_code"])
             if not type_id:
-                continue
+                raise ValueError(
+                    f"Opening balance references unknown leave type "
+                    f"{r['leave_type_code']}"
+                )
             rows.append((
                 employee_ids[r["employee_code"]], type_id,
                 int(r["year"]), float(r["entitled_days"]),
@@ -217,8 +254,13 @@ class Loader:
               entitled_days = excluded.entitled_days,
               carried_over_days = excluded.carried_over_days,
               used_days = excluded.used_days,
-              pending_days = excluded.pending_days,
-              updated_at = now()
+              pending_days = excluded.pending_days
+            where (leave_balances.entitled_days,
+                   leave_balances.carried_over_days,
+                   leave_balances.used_days, leave_balances.pending_days)
+              is distinct from
+                  (excluded.entitled_days, excluded.carried_over_days,
+                   excluded.used_days, excluded.pending_days)
             """,
             rows,
         )
@@ -237,6 +279,8 @@ class Loader:
             values %s
             on conflict (holiday_date) do update set
               name = excluded.name, is_optional = excluded.is_optional
+            where (holidays.name, holidays.is_optional)
+              is distinct from (excluded.name, excluded.is_optional)
             """,
             rows,
         )

@@ -1,0 +1,9 @@
+2026-12-12 02:43:44.375 PKT [5328] LOG:  starting PostgreSQL 19.0 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit
+2026-12-12 02:43:44.401 PKT [5328] LOG:  listening on IPv6 address "::1", port 55432
+2026-12-12 02:43:44.401 PKT [5328] LOG:  listening on IPv4 address "127.0.0.1", port 55432
+2026-12-12 02:43:44.667 PKT [18292] LOG:  database system was shut down at 2026-12-12 02:43:28 PKT
+2026-12-12 02:43:44.727 PKT [5328] LOG:  database system is ready to accept connections
+2026-12-12 02:44:31.742 PKT [12704] ERROR:  permission denied for view directory_profiles
+2026-12-12 02:44:31.742 PKT [12704] STATEMENT:  reset role; set role anon; select count(*) as anon_directory_count from public.directory_profiles; reset role; set role authenticated; select set_config('request.jwt.claims','{" sub\:\99999999-9999-4999-8999-999999999991\,\role\:\authenticated\,\user_role\:\employee\,\employee_id\:\aaaa0003-0000-4000-8000-000000000003\}',false);
+2026-12-12 02:48:44.708 PKT [8684] LOG:  checkpoint starting: time
+2026-12-12 02:49:26.054 PKT [8684] LOG:  checkpoint complete: time: wrote 364 buffers (2.2%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=40.776 s, sync=0.545 s, total=41.355 s; sync files=195, longest=0.012 s, average=0.003 s; distance=2244 kB, estimate=2244 kB; lsn=0/01A23A58, redo lsn=0/01A239C8

@@ -4,6 +4,7 @@ import "./globals.css"
 import AppShell from "@/components/AppShell"
 import { getDashboardStats, getDirectory } from "@/lib/data"
 import { getServerUser } from "@/lib/supabase/server"
+import { getHrAdminAccess } from "@/lib/hr-admin"
 import type { SessionUserChip } from "@/components/TopBar"
 
 export const metadata: Metadata = {
@@ -20,6 +21,7 @@ export default async function RootLayout({
   // The top bar shows a live/demo data-mode pill and the signed-in user;
   // resolve both once per render.
   const stats = await getDashboardStats()
+  const hrAdminAccess = await getHrAdminAccess()
 
   let user: SessionUserChip | null = null
   if (stats.dataMode === "supabase") {
@@ -36,7 +38,11 @@ export default async function RootLayout({
   return (
     <html lang="en">
       <body className="antialiased">
-        <AppShell dataMode={stats.dataMode} user={user}>
+        <AppShell
+          dataMode={stats.dataMode}
+          user={user}
+          isHrAdmin={Boolean(hrAdminAccess.supabase)}
+        >
           {children}
         </AppShell>
       </body>

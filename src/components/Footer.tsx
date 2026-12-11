@@ -13,7 +13,6 @@ const platformLinks = [
 
 const offices = [
   { name: "Karachi Head Office", code: "KHI-HQ", city: "Karachi, Pakistan" },
-  { name: "Lahore Branch", code: "LHE-01", city: "Lahore, Pakistan" },
 ]
 
 /** Professional site footer for Premium BPO Solutions. */

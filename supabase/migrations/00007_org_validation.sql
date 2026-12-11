@@ -65,7 +65,8 @@ as $$
 
   union all
 
-  -- 3) Inactive managers assigned to active staff.
+  -- 3) Terminated managers assigned to active staff. Employees on leave remain
+  --    valid managers and must not be reported as inactive.
   select
     'inactive_manager' as check_name,
     'warning' as severity,
@@ -78,7 +79,7 @@ as $$
   from public.employees e
   join public.employees m on m.id = e.manager_id
   where e.employment_status in ('active', 'probation')
-    and m.employment_status in ('on_leave', 'terminated')
+    and m.employment_status = 'terminated'
 
   union all
 

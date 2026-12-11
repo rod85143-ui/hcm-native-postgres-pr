@@ -21,7 +21,8 @@ def run_validation(conn, logger) -> tuple[bool, list[dict]]:
         for name, severity, detail in cur.fetchall()
     ]
     for f in findings:
-        log_json(logger, "ERROR", stage="org_validation", **f)
+        level = "ERROR" if f["severity"] == "error" else "WARNING"
+        log_json(logger, level, stage="org_validation", **f)
 
     cur.execute(
         """
@@ -34,9 +35,10 @@ def run_validation(conn, logger) -> tuple[bool, list[dict]]:
     if missing:
         log_json(logger, "ERROR", stage="org_validation", missing_indexes=missing)
 
-    circular = sum(1 for f in findings if f["check"] == "circular_loop")
-    orphan = sum(1 for f in findings if f["check"] == "orphan_manager")
-    ok = circular == 0 and orphan == 0 and not missing
+    errors = [f for f in findings if f["severity"] == "error"]
+    circular = sum(1 for f in errors if f["check"] == "circular_loop")
+    orphan = sum(1 for f in errors if f["check"] == "orphan_manager")
+    ok = not errors and not missing
     log_json(
         logger, "INFO", stage="org_validation",
         circular_loops=circular, orphan_nodes=orphan,

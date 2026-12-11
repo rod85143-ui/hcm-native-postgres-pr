@@ -3,7 +3,7 @@
 --
 -- Bucket is NOT public (public = false): reads happen only through signed
 -- URLs issued by Supabase Storage. Storage policies below additionally
--- restrict object access to the file owner (path prefix = employee_id) and
+-- restrict object access to the file owner (first folder = employee_id) and
 -- hr_admin, so even an authenticated non-owner cannot read a peer's file.
 -- =============================================================================
 
@@ -20,7 +20,8 @@ on conflict (id) do update
       file_size_limit = excluded.file_size_limit,
       allowed_mime_types = excluded.allowed_mime_types;
 
--- Read: owner (path employee-documents/<own employee_id>/...) or hr_admin.
+-- Storage object names are relative to the employee-documents bucket.
+-- Read: owner (<own employee_id>/...) or hr_admin.
 create policy "storage_employee_docs_select_owner_or_hr"
   on storage.objects for select
   to authenticated

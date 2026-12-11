@@ -5,11 +5,11 @@
  * Palette: slate neutrals, indigo primary, emerald/amber accents.
  */
 :root {
-  --background: #f6f8fb;
+  --background: #eef1f5;
   --surface: #ffffff;
   --foreground: #0f172a;
   --muted-foreground: #64748b;
-  --border: #e2e8f0;
+  --border: #e2e6ec;
   --primary: #4f46e5;
   --primary-foreground: #ffffff;
   --ring: #a5b4fc;

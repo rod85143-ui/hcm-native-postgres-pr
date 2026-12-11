@@ -301,6 +301,215 @@ export function DepartmentBarChart({
   )
 }
 
+export interface AttendanceFlagRecord {
+  work_date: string
+  minutes_worked: number | null
+  status: string | null
+}
+
+const ATTENDANCE_FLAGS = [
+  { key: "present", label: "Present", color: "#3b82f6" },
+  { key: "late", label: "Late", color: "#f59e0b" },
+  { key: "early", label: "Early", color: "#eab308" },
+  { key: "half_day", label: "HalfDay", color: "#f97316" },
+  { key: "absent", label: "Absent", color: "#ef4444" },
+  { key: "short_day", label: "Short Day", color: "#d97706" },
+  { key: "absent_for_short_time", label: "Absent For Short Time", color: "#fb7185" },
+  { key: "on_leave", label: "Leave", color: "#8b5cf6" },
+  { key: "scheduled", label: "Sch Days", color: "#94a3b8" },
+  { key: "remote", label: "Remote", color: "#06b6d4" },
+]
+
+const FLAG_ALIASES: Record<string, string> = {
+  halfday: "half_day",
+  absent_short_time: "absent_for_short_time",
+  leave: "on_leave",
+  sch_day: "scheduled",
+  non_working: "scheduled",
+}
+
+const WORKED_FLAGS = new Set(["present", "remote", "late", "early", "short_day", "half_day"])
+const WORKED_HOUR_TICKS = [0, 83, 166, 250, 333, 416, 500, 583, 666, 750]
+const flagKey = (status: string | null | undefined) => {
+  const raw = status?.toLowerCase() ?? ""
+  return FLAG_ALIASES[raw] ?? raw
+}
+
+export function AttendanceFlagChart({
+  records,
+  startDate,
+  endDate,
+  metric,
+}: {
+  records: AttendanceFlagRecord[]
+  startDate: string
+  endDate: string
+  metric: "hours" | "days"
+}) {
+  const [hover, setHover] = useState<number | null>(null)
+  const start = new Date(`${startDate}T00:00:00Z`)
+  const end = new Date(`${endDate}T00:00:00Z`)
+  const days: { date: string; record?: AttendanceFlagRecord }[] = []
+  const recordsByDate = new Map(records.map((record) => [record.work_date, record]))
+
+  for (let date = start; date <= end; date = new Date(date.getTime() + 86_400_000)) {
+    const isoDate = date.toISOString().slice(0, 10)
+    days.push({ date: isoDate, record: recordsByDate.get(isoDate) })
+  }
+
+  if (!days.some((day) => day.record)) {
+    return (
+      <div className="rounded-xl bg-slate-50 px-4 py-10 text-center text-sm text-muted">
+        No attendance records for this employee and period.
+      </div>
+    )
+  }
+
+  const W = 1040
+  const H = 360
+  const P = { top: 18, right: 18, bottom: 42, left: 62 }
+  const plotWidth = W - P.left - P.right
+  const plotHeight = H - P.top - P.bottom
+  const yMax = metric === "hours" ? 750 : 1
+  const ticks = metric === "hours"
+    ? WORKED_HOUR_TICKS
+    : [0, 0.2, 0.4, 0.6, 0.8, 1]
+  const y = (value: number) => P.top + plotHeight - (value / yMax) * plotHeight
+  const bandWidth = plotWidth / days.length
+  const barWidth = Math.min(20, bandWidth * 0.7)
+  const hoveredDay = hover == null ? null : days[hover]
+  const hoveredRecord = hoveredDay?.record
+  const tooltipLeft = hover == null
+    ? 0
+    : ((P.left + (hover + 0.5) * bandWidth) / W) * 100
+
+  const valueFor = (record?: AttendanceFlagRecord) => {
+    if (!record) return 0
+    if (metric === "days") {
+      const key = flagKey(record.status)
+      if (key === "half_day") return 0.5
+      return WORKED_FLAGS.has(key) ? 1 : 0
+    }
+    return Math.max(0, Math.min(record.minutes_worked ?? 0, yMax))
+  }
+  const colorFor = (status: string | null | undefined) => {
+    return ATTENDANCE_FLAGS.find((flag) => flag.key === flagKey(status))?.color ?? "#94a3b8"
+  }
+  const labelFor = (status: string | null | undefined) => {
+    return ATTENDANCE_FLAGS.find((flag) => flag.key === flagKey(status))?.label ?? "No record"
+  }
+  const fmtTime = (minutes: number) =>
+    `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`
+
+  return (
+    <div className="relative">
+      <ul className="mb-4 flex flex-wrap gap-x-4 gap-y-2" aria-label="Attendance status legend">
+        {ATTENDANCE_FLAGS.map((flag) => (
+          <li key={flag.key} className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+            <span className="h-2.5 w-2.5 rounded-[2px]" style={{ backgroundColor: flag.color }} />
+            {flag.label}
+          </li>
+        ))}
+      </ul>
+
+      <div className="overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="min-w-[760px] w-full"
+          role="img"
+          aria-label={`Attendance ${metric === "hours" ? "worked hours" : "days"} from ${fmtDay(startDate)} to ${fmtDay(endDate)}`}
+          onMouseLeave={() => setHover(null)}
+        >
+          {ticks.map((tick) => {
+            const yPosition = y(tick)
+            return (
+              <g key={tick}>
+                <line
+                  x1={P.left}
+                  x2={W - P.right}
+                  y1={yPosition}
+                  y2={yPosition}
+                  stroke="#e2e6ec"
+                  strokeWidth="1"
+                />
+                <text
+                  x={P.left - 10}
+                  y={yPosition + 4}
+                  textAnchor="end"
+                  fontSize="11"
+                  fill="#64748b"
+                >
+                  {metric === "hours" ? fmtTime(tick) : tick.toFixed(1)}
+                </text>
+              </g>
+            )
+          })}
+
+          {days.map((day, index) => {
+            const value = valueFor(day.record)
+            const barHeight = (value / yMax) * plotHeight
+            const xPosition = P.left + index * bandWidth + (bandWidth - barWidth) / 2
+            const flagLabel = labelFor(day.record?.status)
+            const valueLabel = metric === "hours"
+              ? fmtTime(day.record?.minutes_worked ?? 0)
+              : value.toFixed(1)
+            const label = `${fmtDay(day.date)} · ${flagLabel} · ${valueLabel}${metric === "hours" ? " worked" : " days"}`
+            return (
+              <g key={day.date}>
+                <rect
+                  x={xPosition}
+                  y={y(value)}
+                  width={barWidth}
+                  height={Math.max(barHeight, 1)}
+                  rx="3"
+                  fill={colorFor(day.record?.status)}
+                  opacity={hover === index ? 1 : 0.86}
+                  tabIndex={0}
+                  aria-label={label}
+                  onMouseEnter={() => setHover(index)}
+                  onFocus={() => setHover(index)}
+                  onBlur={() => setHover(null)}
+                />
+                {(index % 2 === 0 || index === days.length - 1) && (
+                  <text
+                    x={P.left + (index + 0.5) * bandWidth}
+                    y={H - 12}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fill="#64748b"
+                  >
+                    {fmtDay(day.date)}
+                  </text>
+                )}
+              </g>
+            )
+          })}
+        </svg>
+      </div>
+
+      {hoveredDay && (
+        <div
+          className="pointer-events-none absolute z-10 rounded-lg bg-slate-900 px-3 py-2 text-white shadow-lg"
+          style={{ left: `${Math.min(86, Math.max(14, tooltipLeft))}%`, top: 48 }}
+          aria-live="polite"
+        >
+          <p className="text-[11px] font-medium text-slate-300">{fmtDay(hoveredDay.date)}</p>
+          <p className="text-sm font-semibold">
+            {hoveredRecord ? labelFor(hoveredRecord.status) : "No attendance record"}
+          </p>
+          {hoveredRecord && (
+            <p className="text-[11px] text-slate-300">
+              {metric === "hours"
+                ? `${fmtTime(hoveredRecord.minutes_worked ?? 0)} worked`
+                : `${valueFor(hoveredRecord).toFixed(1)} attendance day`}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------------ */
 /* StatusDonutChart — attendance status mix                            */
 /* ------------------------------------------------------------------ */

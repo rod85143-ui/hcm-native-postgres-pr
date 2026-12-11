@@ -30,7 +30,7 @@ values
   ('f1000000-0000-4000-8000-000000000002',
    (select id from public.employees where employee_code = 'EMP-0004'),
    '2026-12-08', 'absent', 'remote', '09:00', '17:45', 525,
-   'Device outage at the Lahore branch; worked remotely that day.',
+   'Device outage at the Karachi office; worked remotely that day.',
    'pending', null, null, '2026-12-09T08:40:00Z'),
 
   -- Pending: Noor (EMP-0003) — medical appointment, worked half day

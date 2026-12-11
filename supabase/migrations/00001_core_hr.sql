@@ -1,7 +1,7 @@
 -- =============================================================================
 -- HCM-T3 (part 1): Core HR DDL — enums, locations, departments, employees,
 -- employee_confidential, employee_documents, user_roles
--- Versioned migration 1/9 — applies cleanly on an empty schema.
+-- Versioned migration 1/10 — applies cleanly on an empty schema.
 -- =============================================================================
 
 -- gen_random_uuid() is core Postgres 13+; no pgcrypto needed.
@@ -100,6 +100,7 @@ create trigger trg_employees_set_updated_at
 create or replace function public.guard_employee_protected_columns()
 returns trigger
 language plpgsql
+set search_path = pg_catalog, public
 as $$
 declare
   is_privileged boolean;
@@ -117,6 +118,10 @@ begin
 
   if not is_privileged and (
        new.employee_code     is distinct from old.employee_code
+    or new.work_email        is distinct from old.work_email
+    or new.first_name        is distinct from old.first_name
+    or new.last_name         is distinct from old.last_name
+    or new.date_of_birth     is distinct from old.date_of_birth
     or new.title             is distinct from old.title
     or new.department_id     is distinct from old.department_id
     or new.manager_id        is distinct from old.manager_id

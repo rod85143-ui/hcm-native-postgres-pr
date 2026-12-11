@@ -1,16 +1,13 @@
 import { NextResponse } from "next/server"
-import { getServiceSupabaseClient } from "@/lib/supabase/server"
 import { getSessionEmployee } from "@/lib/session-employee"
 
 /**
  * POST /api/leave-requests/decide
  * Body: { id: uuid, decision: "approved" | "rejected" }
  *
- * The UPDATE runs under the caller's own session, so RLS
- * (`leave_requests_update_decider`) authorises the decision: the employee's
- * reporting line, excluding the requester, or an HR admin. On approval the
- * employee's leave balance is moved from pending to used (service role — the
- * approval above is the authorising event); every write is audited by triggers.
+ * The SECURITY DEFINER RPC applies the same authorization as
+ * `leave_requests_update_decider` and atomically records the decision and its
+ * balance change. Audit triggers retain the caller's auth.uid().
  */
 export async function POST(request: Request) {
   const { supabase, employeeId } = await getSessionEmployee()
@@ -57,61 +54,40 @@ export async function POST(request: Request) {
     )
   }
 
-  const now = new Date().toISOString()
-  const { error: updateError } = await supabase
-    .from("leave_requests")
-    .update({
-      status: decision,
-      decided_by: employeeId,
-      decided_at: now,
-      updated_at: now,
-    })
-    .eq("id", id)
-  if (updateError) {
-    return NextResponse.json(
-      { error: `Decision rejected by RLS: ${updateError.message}` },
-      { status: 403 },
-    )
-  }
-
-  // Approved → move the days from pending to used on the matching balance
-  // (best-effort; the constraint keeps used_days within entitlement).
-  let balanceNote: string | undefined
-  if (decision === "approved") {
-    const service = getServiceSupabaseClient()
-    if (service) {
-      const year = Number(row.start_date.slice(0, 4))
-      const { data: balance } = await service
-        .from("leave_balances")
-        .select("id, entitled_days, carried_over_days, used_days, pending_days")
-        .eq("employee_id", row.employee_id)
-        .eq("leave_type_id", row.leave_type_id)
-        .eq("year", year)
-        .maybeSingle()
-
-      if (balance) {
-        const days = Number(row.days_requested)
-        const maxUsed = Number(balance.entitled_days) + Number(balance.carried_over_days)
-        const newUsed = Math.min(maxUsed, Number(balance.used_days) + days)
-        const newPending = Math.max(0, Number(balance.pending_days) - days)
-        const { error: balError } = await service
-          .from("leave_balances")
-          .update({ used_days: newUsed, pending_days: newPending, updated_at: now })
-          .eq("id", balance.id)
-        balanceNote = balError
-          ? `Balance update failed: ${balError.message}`
-          : `Balance updated: used ${Number(balance.used_days)} → ${newUsed} day(s).`
-      } else {
-        balanceNote = "No matching leave balance row found for this type/year."
-      }
+  const { error: decisionError } = await supabase.rpc("decide_leave_request", {
+    p_request_id: id,
+    p_decision: decision,
+  })
+  if (decisionError) {
+    if (decisionError.code === "42501") {
+      return NextResponse.json(
+        { error: "Decision rejected by RLS." },
+        { status: 403 },
+      )
     }
+    if (decisionError.code === "P0002") {
+      return NextResponse.json(
+        { error: "Request not found or not visible under RLS." },
+        { status: 404 },
+      )
+    }
+    if (decisionError.code === "55000" || decisionError.code === "23514") {
+      return NextResponse.json(
+        { error: decisionError.message },
+        { status: 409 },
+      )
+    }
+    return NextResponse.json(
+      { error: "Unable to record the leave decision." },
+      { status: 500 },
+    )
   }
 
   return NextResponse.json({
     ok: true,
     message:
       decision === "approved"
-        ? `Approved.${balanceNote ? ` ${balanceNote}` : ""}`
+        ? "Approved. The leave balance was updated."
         : "Rejected — the decision is recorded in the audit trail.",
   })
 }
