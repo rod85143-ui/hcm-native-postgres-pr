@@ -1,0 +1,81 @@
+"use client"
+
+import Link from "next/link"
+import { usePathname } from "next/navigation"
+import {
+  Building2,
+  CalendarCheck,
+  CalendarDays,
+  ClipboardCheck,
+  LayoutDashboard,
+  Network,
+  UserCircle,
+  Users,
+} from "lucide-react"
+import { cn } from "@/lib/cn"
+
+/** Demo "signed-in" ESS user (see src/lib/demo-data.ts). */
+export const ESS_PROFILE_PATH = "/profile/aaaa0003-0000-4000-8000-000000000003"
+
+const navItems = [
+  { href: "/", label: "Dashboard", icon: LayoutDashboard, exact: true },
+  { href: "/directory", label: "Directory", icon: Users, exact: false },
+  { href: "/org-chart", label: "Org Chart", icon: Network, exact: false },
+  { href: "/attendance", label: "Attendance", icon: CalendarCheck, exact: false },
+  { href: "/leave", label: "Leave Management", icon: CalendarDays, exact: false },
+  { href: "/hr-tasks", label: "HR Tasks", icon: ClipboardCheck, exact: false },
+  { href: ESS_PROFILE_PATH, label: "My Profile", icon: UserCircle, exact: false },
+]
+
+export default function Sidebar() {
+  const pathname = usePathname()
+
+  return (
+    <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-border bg-white lg:flex">
+      {/* Logo block */}
+      <div className="flex items-center gap-3 border-b border-border px-6 py-5">
+        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+          <Building2 className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <div className="leading-tight">
+          <p className="text-sm font-semibold text-foreground">Premium BPO</p>
+          <p className="text-xs text-muted">HCM Platform</p>
+        </div>
+      </div>
+
+      {/* Primary nav */}
+      <nav aria-label="Primary" className="flex-1 space-y-1 px-3 py-4">
+        {navItems.map((item) => {
+          const isActive = item.exact
+            ? pathname === item.href
+            : pathname === item.href || pathname.startsWith(`${item.href}/`)
+          const Icon = item.icon
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              aria-current={isActive ? "page" : undefined}
+              className={cn(
+                "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
+                isActive
+                  ? "bg-indigo-50 text-indigo-700"
+                  : "text-slate-600 hover:bg-slate-50 hover:text-foreground",
+              )}
+            >
+              <Icon className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+              {item.label}
+            </Link>
+          )
+        })}
+      </nav>
+
+      {/* Environment badge */}
+      <div className="border-t border-border px-6 py-4">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+          Staging
+        </span>
+      </div>
+    </aside>
+  )
+}

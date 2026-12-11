@@ -1,0 +1,125 @@
+@import "tailwindcss";
+
+/*
+ * HCM Platform — modern light theme.
+ * Palette: slate neutrals, indigo primary, emerald/amber accents.
+ */
+:root {
+  --background: #f6f8fb;
+  --surface: #ffffff;
+  --foreground: #0f172a;
+  --muted-foreground: #64748b;
+  --border: #e2e8f0;
+  --primary: #4f46e5;
+  --primary-foreground: #ffffff;
+  --ring: #a5b4fc;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+}
+
+/* Always light — the brief calls for a light-theme UI. */
+html {
+  color-scheme: light;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle scrollbars that match the light theme */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ------------------------------------------------------------------ */
+/* Inter Variable (imported via @fontsource-variable/inter in layout)  */
+/* ------------------------------------------------------------------ */
+body {
+  font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+}
+
+/* ------------------------------------------------------------------ */
+/* Org chart connector lines                                           */
+/*                                                                     */
+/* .org-child renders one child subtree. Its ::before draws the         */
+/* vertical drop line into the child card and ::after draws the        */
+/* horizontal rail segment (clipped at the first/last child so the      */
+/* rail spans first-child-center to last-child-center).                 */
+/* ------------------------------------------------------------------ */
+.org-children {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+.org-child {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 24px;
+}
+.org-child::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 2px;
+  height: 24px;
+  background: var(--border);
+}
+.org-child::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--border);
+}
+.org-child:first-child::after {
+  left: 50%;
+}
+.org-child:last-child::after {
+  right: 50%;
+}
+.org-child:first-child:last-child::after {
+  display: none;
+}
+/* The small vertical stub below a parent card, meeting the rail. */
+.org-stub {
+  width: 2px;
+  height: 24px;
+  background: var(--border);
+}
+/* Forest container for multiple roots (no connectors between roots). */
+.org-forest {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4rem;
+}

@@ -1,0 +1,5 @@
+department_code,department_name,parent_department_code,location_code
+EXEC,Executive,,KHI-HQ
+REVOPS,AI & Revenue Operations,EXEC,KHI-HQ
+PPL,People & Culture,EXEC,KHI-HQ
+FIN,Finance,EXEC,LHE-01

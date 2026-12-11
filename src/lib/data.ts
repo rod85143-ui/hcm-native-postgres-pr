@@ -1,0 +1,793 @@
+/**
+ * Data-access layer for the HCM staging shell.
+ *
+ * - When NEXT_PUBLIC_SUPABASE_URL + ANON_KEY are configured, every function
+ *   queries live staging Postgres via the directory_profiles view / tables
+ *   (RLS enforced by Supabase).
+ * - Otherwise it serves the bundled demo fixture (same shapes as generated
+ *   types) so the UI renders without schema errors (HCM-T5 acceptance).
+ */
+import {
+  demoAttendance,
+  demoAttendanceAdjustments,
+  demoAuditLogs,
+  demoDepartments,
+  demoDirectoryProfiles,
+  demoDocuments,
+  demoEmployees,
+  demoHolidays,
+  demoLeaveBalances,
+  demoLeaveRequests,
+  demoLeaveTypes,
+  demoLocations,
+} from "@/lib/demo-data"
+import { getLiveSupabaseClient, getServerUser } from "@/lib/supabase/server"
+import type {
+  AttendanceDaily,
+  AttendanceAdjustment,
+  AuditLog,
+  Department,
+  DirectoryProfile,
+  Employee,
+  EmployeeDocument,
+  Holiday,
+  LeaveBalance,
+  LeaveRequest,
+  LeaveType,
+  Location,
+} from "@/types/database.types"
+
+export interface OrgNode {
+  id: string
+  label: string
+  title: string
+  department: string | null
+  location: string | null
+  avatar_url: string | null
+  employment_status: string
+  direct_reports: number
+  children: OrgNode[]
+}
+
+export interface EmployeeDetail {
+  employee: Employee
+  department: Department | null
+  location: Location | null
+  manager: Pick<
+    DirectoryProfile,
+    "id" | "full_name" | "title" | "avatar_url"
+  > | null
+  reports: DirectoryProfile[]
+  leaveBalances: (LeaveBalance & { leave_type_name: string })[]
+  leaveRequests: (LeaveRequest & { leave_type_name: string })[]
+  documents: EmployeeDocument[]
+  holidays: Holiday[]
+}
+
+export interface LeaveRequestWithName extends LeaveRequest {
+  employee_name: string
+  leave_type_name: string
+}
+
+export interface LeaveBalanceWithName extends LeaveBalance {
+  employee_name: string
+  leave_type_name: string
+}
+
+export interface OrgIntegrityReport {
+  totalEmployees: number
+  roots: number
+  circularLoops: number
+  orphanManagerRefs: number
+  inactiveManagersOfActiveStaff: number
+}
+
+export interface HrTasksData {
+  auditLogs: AuditLog[]
+  integrity: OrgIntegrityReport
+  pendingRequests: number
+  dataMode: "supabase" | "demo"
+}
+
+export interface AttendanceRow extends AttendanceDaily {
+  employee_name: string
+  department: string | null
+}
+
+export interface AttendanceAdjustmentRow extends AttendanceAdjustment {
+  employee_name: string
+  department: string | null
+}
+
+export interface DashboardStats {
+  totalEmployees: number
+  activeEmployees: number
+  onLeaveEmployees: number
+  departments: number
+  locations: number
+  pendingLeaveRequests: number
+  dataMode: "supabase" | "demo"
+}
+
+/** Directory id → profile lookup shared by the page queries. */
+async function directoryMap(
+  supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
+) {
+  const { data } = await supabase.from("directory_profiles").select("*")
+  return new Map<string, DirectoryProfile>((data ?? []).map((p) => [p.id, p]))
+}
+
+function buildOrgTree(profiles: DirectoryProfile[]): OrgNode[] {
+  const byId = new Map(profiles.map((p) => [p.id, p]))
+  const counts = new Map<string, number>()
+  for (const p of profiles) {
+    if (p.manager_id) counts.set(p.manager_id, (counts.get(p.manager_id) ?? 0) + 1)
+  }
+  const toNode = (p: DirectoryProfile): OrgNode => ({
+    id: p.id,
+    label: p.full_name,
+    title: p.title,
+    department: p.department,
+    location: p.location,
+    avatar_url: p.avatar_url,
+    employment_status: p.employment_status,
+    direct_reports: counts.get(p.id) ?? 0,
+    children: profiles
+      .filter((c) => c.manager_id === p.id)
+      .map(toNode),
+  })
+  return profiles.filter((p) => !p.manager_id || !byId.has(p.manager_id)).map(toNode)
+}
+
+/* ------------------------------------------------------------------ */
+/* Directory                                                           */
+/* ------------------------------------------------------------------ */
+
+export async function getDirectory(): Promise<DirectoryProfile[]> {
+  const supabase = await getLiveSupabaseClient()
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("directory_profiles")
+      .select("*")
+      .order("full_name")
+    if (error) throw new Error(`directory_profiles: ${error.message}`)
+    return data
+  }
+  return [...demoDirectoryProfiles].sort((a, b) =>
+    a.full_name.localeCompare(b.full_name),
+  )
+}
+
+export async function getOrgTree(): Promise<OrgNode[]> {
+  const profiles = await getDirectory()
+  return buildOrgTree(profiles)
+}
+
+/* ------------------------------------------------------------------ */
+/* ESS profile                                                         */
+/* ------------------------------------------------------------------ */
+
+export async function getEmployeeDetail(
+  employeeId: string,
+): Promise<EmployeeDetail | null> {
+  const supabase = await getLiveSupabaseClient()
+
+  if (supabase) {
+    const { data: employee, error } = await supabase
+      .from("employees")
+      .select("*")
+      .eq("id", employeeId)
+      .maybeSingle()
+    if (error || !employee) return null
+
+    const [
+      { data: departments },
+      { data: locations },
+      { data: leaveTypes },
+      { data: balances },
+      { data: requests },
+      { data: documents },
+      { data: holidays },
+    ] = await Promise.all([
+      supabase.from("departments").select("*"),
+      supabase.from("locations").select("*"),
+      supabase.from("leave_types").select("*"),
+      supabase.from("leave_balances").select("*").eq("employee_id", employeeId),
+      supabase.from("leave_requests").select("*").eq("employee_id", employeeId),
+      supabase.from("employee_documents").select("*").eq("employee_id", employeeId),
+      supabase.from("holidays").select("*"),
+    ])
+
+    const directory = await getDirectory()
+    const manager = employee.manager_id
+      ? directory.find((d) => d.id === employee.manager_id) ?? null
+      : null
+    const reports = directory.filter((d) => d.manager_id === employeeId)
+
+    const lt = new Map((leaveTypes ?? []).map((t) => [t.id, t]))
+
+    return {
+      employee,
+      department: departments?.find((d) => d.id === employee.department_id) ?? null,
+      location: locations?.find((l) => l.id === employee.location_id) ?? null,
+      manager: manager
+        ? {
+            id: manager.id,
+            full_name: manager.full_name,
+            title: manager.title,
+            avatar_url: manager.avatar_url,
+          }
+        : null,
+      reports,
+      leaveBalances: (balances ?? []).map((b) => ({
+        ...b,
+        leave_type_name: lt.get(b.leave_type_id)?.name ?? "Unknown",
+      })),
+      leaveRequests: (requests ?? []).map((r) => ({
+        ...r,
+        leave_type_name: lt.get(r.leave_type_id)?.name ?? "Unknown",
+      })),
+      documents: documents ?? [],
+      holidays: holidays ?? [],
+    }
+  }
+
+  // Demo mode
+  const employee = demoEmployees.find((e) => e.id === employeeId)
+  if (!employee) return null
+  const directory = demoDirectoryProfiles
+  const manager = employee.manager_id
+    ? directory.find((d) => d.id === employee.manager_id) ?? null
+    : null
+  return {
+    employee,
+    department:
+      demoDepartments.find((d) => d.id === employee.department_id) ?? null,
+    location: demoLocations.find((l) => l.id === employee.location_id) ?? null,
+    manager: manager
+      ? {
+          id: manager.id,
+          full_name: manager.full_name,
+          title: manager.title,
+          avatar_url: manager.avatar_url,
+        }
+      : null,
+    reports: directory.filter((d) => d.manager_id === employeeId),
+    leaveBalances: demoLeaveBalances
+      .filter((b) => b.employee_id === employeeId)
+      .map((b) => ({
+        ...b,
+        leave_type_name:
+          demoLeaveTypes.find((t) => t.id === b.leave_type_id)?.name ?? "Unknown",
+      })),
+    leaveRequests: demoLeaveRequests
+      .filter((r) => r.employee_id === employeeId)
+      .map((r) => ({
+        ...r,
+        leave_type_name:
+          demoLeaveTypes.find((t) => t.id === r.leave_type_id)?.name ?? "Unknown",
+      })),
+    documents: demoDocuments.filter((d) => d.employee_id === employeeId),
+    holidays: demoHolidays,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Dashboard                                                           */
+/* ------------------------------------------------------------------ */
+
+export async function getDashboardStats(): Promise<DashboardStats> {
+  const supabase = await getLiveSupabaseClient()
+  if (supabase) {
+    const [{ data: dir }, { count: pending }] = await Promise.all([
+      supabase.from("directory_profiles").select("*"),
+      supabase
+        .from("leave_requests")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "pending"),
+    ])
+    const profiles = dir ?? []
+    return {
+      totalEmployees: profiles.length,
+      activeEmployees: profiles.filter((p) => p.employment_status === "active").length,
+      onLeaveEmployees: profiles.filter((p) => p.employment_status === "on_leave").length,
+      departments: new Set(profiles.map((p) => p.department_id)).size,
+      locations: new Set(profiles.map((p) => p.location)).size,
+      pendingLeaveRequests: pending ?? 0,
+      dataMode: "supabase",
+    }
+  }
+  return {
+    totalEmployees: demoDirectoryProfiles.length,
+    activeEmployees: demoDirectoryProfiles.filter(
+      (p) => p.employment_status === "active",
+    ).length,
+    onLeaveEmployees: demoDirectoryProfiles.filter(
+      (p) => p.employment_status === "on_leave",
+    ).length,
+    departments: new Set(demoDirectoryProfiles.map((p) => p.department_id)).size,
+    locations: demoLocations.length,
+    pendingLeaveRequests: demoLeaveRequests.filter((r) => r.status === "pending").length,
+    dataMode: "demo",
+  }
+}
+
+/** All leave types (used by the ESS leave widget). */
+export async function getLeaveTypes(): Promise<LeaveType[]> {
+  const supabase = await getLiveSupabaseClient()
+  if (supabase) {
+    const { data } = await supabase.from("leave_types").select("*").order("code")
+    return data ?? []
+  }
+  return demoLeaveTypes
+}
+
+/* ------------------------------------------------------------------ */
+/* Attendance (attendance_daily under RLS: self + reporting line)     */
+/* ------------------------------------------------------------------ */
+
+export async function getAttendance(): Promise<AttendanceRow[]> {
+  const supabase = await getLiveSupabaseClient()
+  if (supabase) {
+    const [{ data: rows, error }, directory] = await Promise.all([
+      supabase
+        .from("attendance_daily")
+        .select("*")
+        .order("work_date", { ascending: false })
+        .limit(600),
+      directoryMap(supabase),
+    ])
+    if (error) throw new Error(`attendance_daily: ${error.message}`)
+    return (rows ?? []).map((r) => {
+      const p = directory.get(r.employee_id)
+      return {
+        ...r,
+        employee_name: p?.full_name ?? "Unknown employee",
+        department: p?.department ?? null,
+      }
+    })
+  }
+  const byId = new Map(demoDirectoryProfiles.map((p) => [p.id, p]))
+  return demoAttendance
+    .map((r) => ({
+      ...r,
+      employee_name: byId.get(r.employee_id)?.full_name ?? "Unknown employee",
+      department: byId.get(r.employee_id)?.department ?? null,
+    }))
+    .sort((a, b) => b.work_date.localeCompare(a.work_date))
+}
+
+/* ------------------------------------------------------------------ */
+/* Leave management (requests, balances, holidays)                      */
+/* ------------------------------------------------------------------ */
+
+export interface LeaveManagementData {
+  requests: LeaveRequestWithName[]
+  balances: LeaveBalanceWithName[]
+  holidays: Holiday[]
+  dataMode: "supabase" | "demo"
+}
+
+export async function getLeaveManagement(): Promise<LeaveManagementData> {
+  const supabase = await getLiveSupabaseClient()
+  if (supabase) {
+    const [req, bal, types, hol, directory] = await Promise.all([
+      supabase
+        .from("leave_requests")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(300),
+      supabase.from("leave_balances").select("*").limit(600),
+      supabase.from("leave_types").select("*"),
+      supabase.from("holidays").select("*").order("holiday_date"),
+      directoryMap(supabase),
+    ])
+    const lt = new Map((types.data ?? []).map((t) => [t.id, t]))
+    return {
+      requests: (req.data ?? []).map((r) => ({
+        ...r,
+        employee_name: directory.get(r.employee_id)?.full_name ?? "Unknown employee",
+        leave_type_name: lt.get(r.leave_type_id)?.name ?? "Unknown",
+      })),
+      balances: (bal.data ?? []).map((b) => ({
+        ...b,
+        employee_name: directory.get(b.employee_id)?.full_name ?? "Unknown employee",
+        leave_type_name: lt.get(b.leave_type_id)?.name ?? "Unknown",
+      })),
+      holidays: hol.data ?? [],
+      dataMode: "supabase",
+    }
+  }
+  const byId = new Map(demoDirectoryProfiles.map((p) => [p.id, p]))
+  const nameOf = (id: string) => byId.get(id)?.full_name ?? "Unknown employee"
+  const typeOf = (id: string) =>
+    demoLeaveTypes.find((t) => t.id === id)?.name ?? "Unknown"
+  return {
+    requests: [...demoLeaveRequests]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((r) => ({ ...r, employee_name: nameOf(r.employee_id), leave_type_name: typeOf(r.leave_type_id) })),
+    balances: demoLeaveBalances.map((b) => ({
+      ...b,
+      employee_name: nameOf(b.employee_id),
+      leave_type_name: typeOf(b.leave_type_id),
+    })),
+    holidays: [...demoHolidays].sort((a, b) =>
+      a.holiday_date.localeCompare(b.holiday_date),
+    ),
+    dataMode: "demo",
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* HR tasks: audit trail + org integrity (HCM-T8/T9)                     */
+/* ------------------------------------------------------------------ */
+
+/** Hierarchy integrity computed the same way the recursive CTE does. */
+function computeIntegrity(profiles: DirectoryProfile[]): OrgIntegrityReport {
+  const byId = new Map(profiles.map((p) => [p.id, p]))
+  let roots = 0
+  let orphanManagerRefs = 0
+  let inactiveManagers = 0
+  for (const p of profiles) {
+    const mgr = p.manager_id ? byId.get(p.manager_id) : undefined
+    if (!p.manager_id || !mgr) {
+      roots += 1
+      if (p.manager_id) orphanManagerRefs += 1
+    } else if (
+      mgr.employment_status !== "active" &&
+      p.employment_status !== "terminated"
+    ) {
+      inactiveManagers += 1
+    }
+  }
+  // Detect circular reporting loops (flag each cycle once).
+  const loopHeads = new Set<string>()
+  for (const p of profiles) {
+    const seen = new Set<string>()
+    let cur: DirectoryProfile | undefined = p
+    while (cur?.manager_id) {
+      if (seen.has(cur.id)) {
+        loopHeads.add(cur.id)
+        break
+      }
+      seen.add(cur.id)
+      cur = byId.get(cur.manager_id)
+    }
+  }
+  return {
+    totalEmployees: profiles.length,
+    roots,
+    circularLoops: loopHeads.size,
+    orphanManagerRefs,
+    inactiveManagersOfActiveStaff: inactiveManagers,
+  }
+}
+
+export async function getHrTasks(): Promise<HrTasksData> {
+  const supabase = await getLiveSupabaseClient()
+  if (supabase) {
+    const [logs, directory, pending] = await Promise.all([
+      supabase
+        .from("audit_logs")
+        .select("*")
+        .order("changed_at", { ascending: false })
+        .limit(50),
+      directoryMap(supabase),
+      supabase
+        .from("leave_requests")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "pending"),
+    ])
+    return {
+      auditLogs: logs.data ?? [],
+      integrity: computeIntegrity([...directory.values()]),
+      pendingRequests: pending.count ?? 0,
+      dataMode: "supabase",
+    }
+  }
+  const integrity = computeIntegrity(demoDirectoryProfiles)
+  return {
+    auditLogs: demoAuditLogs,
+    integrity,
+    pendingRequests: demoLeaveRequests.filter((r) => r.status === "pending").length,
+    dataMode: "demo",
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Attendance regularisation approvals (attendance_adjustments)        */
+/* ------------------------------------------------------------------ */
+
+export interface AttendanceApprovalsData {
+  rows: AttendanceAdjustmentRow[]
+  dataMode: "supabase" | "demo"
+}
+
+export async function getAttendanceApprovals(): Promise<AttendanceApprovalsData> {
+  const supabase = await getLiveSupabaseClient()
+  if (supabase) {
+    const [{ data: rows, error }, directory] = await Promise.all([
+      supabase
+        .from("attendance_adjustments")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(200),
+      directoryMap(supabase),
+    ])
+    if (error) throw new Error(`attendance_adjustments: ${error.message}`)
+    return {
+      rows: (rows ?? []).map((r) => ({
+        ...r,
+        employee_name: directory.get(r.employee_id)?.full_name ?? "Unknown employee",
+        department: directory.get(r.employee_id)?.department ?? null,
+      })),
+      dataMode: "supabase",
+    }
+  }
+  const byId = new Map(demoDirectoryProfiles.map((p) => [p.id, p]))
+  return {
+    rows: [...demoAttendanceAdjustments]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((r) => ({
+        ...r,
+        employee_name: byId.get(r.employee_id)?.full_name ?? "Unknown employee",
+        department: byId.get(r.employee_id)?.department ?? null,
+      })),
+    dataMode: "demo",
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Dashboard analytics (interactive graphs + approvals inbox)          */
+/* ------------------------------------------------------------------ */
+
+export interface DashboardTrendPoint {
+  date: string
+  rate: number // attended % of non-leave records
+}
+
+export interface DashboardEvent {
+  id: string
+  kind: "leave" | "attendance"
+  text: string
+  time: string // ISO timestamp
+  tone: "pending" | "approved" | "rejected" | "info"
+}
+
+export interface DashboardData {
+  stats: DashboardStats
+  userName: string | null
+  trend: DashboardTrendPoint[]
+  attendanceRate: number
+  rateDelta: number
+  newHiresThisYear: number
+  deptMix: { label: string; value: number }[]
+  statusMix: { label: string; value: number; color: string }[]
+  pendingLeave: LeaveRequestWithName[]
+  pendingAttendance: AttendanceAdjustmentRow[]
+  upcomingHolidays: Holiday[]
+  recentEvents: DashboardEvent[]
+}
+
+/** Attended = present / remote / late (planned on_leave excluded from base). */
+const ATTENDED = new Set(["present", "remote", "late"])
+
+function buildTrend(rows: { work_date: string; status: string | null }[]): DashboardTrendPoint[] {
+  const byDate = new Map<string, { attended: number; base: number }>()
+  for (const r of rows) {
+    const s = r.status ?? "unknown"
+    const bucket = byDate.get(r.work_date) ?? { attended: 0, base: 0 }
+    if (s !== "on_leave") {
+      bucket.base += 1
+      if (ATTENDED.has(s)) bucket.attended += 1
+    }
+    byDate.set(r.work_date, bucket)
+  }
+  return [...byDate.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-10)
+    .map(([date, { attended, base }]) => ({
+      date,
+      rate: base > 0 ? Math.round((attended / base) * 1000) / 10 : 0,
+    }))
+}
+
+function fmtEventDate(iso: string): string {
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  })
+}
+
+export async function getDashboardData(): Promise<DashboardData> {
+  const supabase = await getLiveSupabaseClient()
+  if (supabase) {
+    const [stats, directory, attendance, adjustments, requests, holidays, hires, sessionUser] = await Promise.all([
+      getDashboardStats(),
+      directoryMap(supabase),
+      supabase
+        .from("attendance_daily")
+        .select("work_date, status")
+        .order("work_date", { ascending: false })
+        .limit(2000),
+      getAttendanceApprovals(),
+      getLeaveManagement(),
+      supabase.from("holidays").select("*").order("holiday_date"),
+      supabase.from("employees").select("id, first_name, hire_date"),
+      getServerUser(),
+    ])
+
+    const profiles = [...directory.values()]
+    const trend = buildTrend(attendance.data ?? [])
+    const attendanceRate =
+      trend.length > 0 ? trend[trend.length - 1].rate : 0
+    const prevRate = trend.length > 1 ? trend[trend.length - 2].rate : attendanceRate
+
+    // Department mix
+    const deptCounts = new Map<string, number>()
+    for (const p of profiles) {
+      const key = p.department ?? "Unassigned"
+      deptCounts.set(key, (deptCounts.get(key) ?? 0) + 1)
+    }
+
+    // Status mix across all visible attendance records
+    const statusColors: Record<string, string> = {
+      present: "#10b981",
+      remote: "#0ea5e9",
+      late: "#f59e0b",
+      absent: "#f43f5e",
+      on_leave: "#8b5cf6",
+    }
+    const statusCounts = new Map<string, number>()
+    for (const r of attendance.data ?? []) {
+      const s = r.status ?? "unknown"
+      statusCounts.set(s, (statusCounts.get(s) ?? 0) + 1)
+    }
+
+    const today = new Date().toISOString().slice(0, 10)
+    const pendingLeave = requests.requests.filter((r) => r.status === "pending").slice(0, 8)
+    const pendingAttendance = adjustments.rows.filter((r) => r.status === "pending").slice(0, 8)
+
+    const events: DashboardEvent[] = [
+      ...requests.requests.slice(0, 10).map((r) => ({
+        id: `leave-${r.id}`,
+        kind: "leave" as const,
+        tone: (r.status === "approved" ? "approved" : r.status === "rejected" ? "rejected" : r.status === "pending" ? "pending" : "info") as DashboardEvent["tone"],
+        text: `${r.employee_name} — ${r.leave_type_name}, ${fmtEventDate(r.start_date)} (${Number(r.days_requested)}d)`,
+        time: (r.decided_at ?? r.created_at) as string,
+      })),
+      ...adjustments.rows.slice(0, 10).map((r) => ({
+        id: `att-${r.id}`,
+        kind: "attendance" as const,
+        tone: (r.status === "approved" ? "approved" : r.status === "rejected" ? "rejected" : "pending") as DashboardEvent["tone"],
+        text: `${r.employee_name} regularised ${fmtEventDate(r.work_date)} (${(r.current_status ?? "unknown").replace(/_/g, " ")} → ${r.requested_status.replace(/_/g, " ")})`,
+        time: (r.decided_at ?? r.created_at) as string,
+      })),
+    ]
+      .sort((a, b) => b.time.localeCompare(a.time))
+      .slice(0, 6)
+
+    const me = sessionUser?.email
+      ? profiles.find((p) => p.work_email === sessionUser.email)
+      : undefined
+    const newHiresThisYear = (hires.data ?? []).filter(
+      (e) => e.hire_date >= `${new Date().getFullYear()}-01-01`,
+    ).length
+
+    return {
+      stats,
+      userName: me ? me.full_name.split(" ")[0] : null,
+      trend,
+      attendanceRate,
+      rateDelta: Math.round((attendanceRate - prevRate) * 10) / 10,
+      newHiresThisYear,
+      deptMix: [...deptCounts.entries()]
+        .map(([label, value]) => ({ label, value }))
+        .sort((a, b) => b.value - a.value),
+      statusMix: [...statusCounts.entries()]
+        .filter(([s]) => statusColors[s])
+        .sort((a, b) => b[1] - a[1])
+        .map(([label, value]) => ({ label, value, color: statusColors[label] })),
+      pendingLeave,
+      pendingAttendance,
+      upcomingHolidays: (holidays.data ?? [])
+        .filter((h) => h.holiday_date >= today)
+        .slice(0, 4),
+      recentEvents: events,
+    }
+  }
+
+  // Demo mode — same derivations over the bundled fixture.
+  const profiles = demoDirectoryProfiles
+  const trend = buildTrend(demoAttendance)
+  const attendanceRate = trend.length > 0 ? trend[trend.length - 1].rate : 0
+  const prevRate = trend.length > 1 ? trend[trend.length - 2].rate : attendanceRate
+
+  const deptCounts = new Map<string, number>()
+  for (const p of profiles) {
+    const key = p.department ?? "Unassigned"
+    deptCounts.set(key, (deptCounts.get(key) ?? 0) + 1)
+  }
+
+  const statusColors: Record<string, string> = {
+    present: "#10b981",
+    remote: "#0ea5e9",
+    late: "#f59e0b",
+    absent: "#f43f5e",
+    on_leave: "#8b5cf6",
+  }
+  const statusCounts = new Map<string, number>()
+  for (const r of demoAttendance) {
+    const s = r.status ?? "unknown"
+    statusCounts.set(s, (statusCounts.get(s) ?? 0) + 1)
+  }
+
+  const byId = new Map(demoDirectoryProfiles.map((p) => [p.id, p]))
+  const nameOf = (id: string) => byId.get(id)?.full_name ?? "Unknown employee"
+  const typeOf = (id: string) =>
+    demoLeaveTypes.find((t) => t.id === id)?.name ?? "Unknown"
+
+  const pendingLeave = demoLeaveRequests
+    .filter((r) => r.status === "pending")
+    .map((r) => ({ ...r, employee_name: nameOf(r.employee_id), leave_type_name: typeOf(r.leave_type_id) }))
+    .slice(0, 8)
+  const pendingAttendance = demoAttendanceAdjustments
+    .filter((r) => r.status === "pending")
+    .map((r) => ({
+      ...r,
+      employee_name: nameOf(r.employee_id),
+      department: byId.get(r.employee_id)?.department ?? null,
+    }))
+    .slice(0, 8)
+
+  const events: DashboardEvent[] = [
+    ...demoLeaveRequests.slice(0, 10).map((r) => ({
+      id: `leave-${r.id}`,
+      kind: "leave" as const,
+      tone: (r.status === "approved" ? "approved" : r.status === "rejected" ? "rejected" : r.status === "pending" ? "pending" : "info") as DashboardEvent["tone"],
+      text: `${nameOf(r.employee_id)} — ${typeOf(r.leave_type_id)}, ${fmtEventDate(r.start_date)} (${Number(r.days_requested)}d)`,
+      time: (r.decided_at ?? r.created_at) as string,
+    })),
+    ...demoAttendanceAdjustments.slice(0, 10).map((r) => ({
+      id: `att-${r.id}`,
+      kind: "attendance" as const,
+      tone: (r.status === "approved" ? "approved" : r.status === "rejected" ? "rejected" : "pending") as DashboardEvent["tone"],
+      text: `${nameOf(r.employee_id)} regularised ${fmtEventDate(r.work_date)} (${(r.current_status ?? "unknown").replace(/_/g, " ")} → ${r.requested_status.replace(/_/g, " ")})`,
+      time: (r.decided_at ?? r.created_at) as string,
+    })),
+  ]
+    .sort((a, b) => b.time.localeCompare(a.time))
+    .slice(0, 6)
+
+  return {
+    stats: {
+      totalEmployees: profiles.length,
+      activeEmployees: profiles.filter((p) => p.employment_status === "active").length,
+      onLeaveEmployees: profiles.filter((p) => p.employment_status === "on_leave").length,
+      departments: new Set(profiles.map((p) => p.department_id)).size,
+      locations: new Set(profiles.map((p) => p.location)).size,
+      pendingLeaveRequests: demoLeaveRequests.filter((r) => r.status === "pending").length,
+      dataMode: "demo",
+    },
+    userName: "Noor Hassan",
+    trend,
+    attendanceRate,
+    rateDelta: Math.round((attendanceRate - prevRate) * 10) / 10,
+    newHiresThisYear: demoEmployees.filter((e) => e.hire_date >= "2026-01-01").length,
+    deptMix: [...deptCounts.entries()]
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value),
+    statusMix: [...statusCounts.entries()]
+      .filter(([s]) => statusColors[s])
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, value]) => ({ label, value, color: statusColors[label] })),
+    pendingLeave,
+    pendingAttendance,
+    upcomingHolidays: [...demoHolidays]
+      .sort((a, b) => a.holiday_date.localeCompare(b.holiday_date))
+      .filter((h) => h.holiday_date >= "2026-12-12")
+      .slice(0, 4),
+    recentEvents: events,
+  }
+}
