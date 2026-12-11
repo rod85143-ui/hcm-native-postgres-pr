@@ -2,17 +2,25 @@ import type { Metadata } from "next"
 import Alert from "@/components/Alert"
 import AttendanceClient from "@/components/AttendanceClient"
 import { getAttendance, getAttendanceApprovals } from "@/lib/data"
+import { getSessionEmployee } from "@/lib/session-employee"
 
 export const metadata: Metadata = {
   title: "Attendance · Premium BPO HCM",
 }
 
 export default async function AttendancePage() {
-  const [rows, approvals] = await Promise.all([
+  const [rows, approvals, session] = await Promise.all([
     getAttendance(),
     getAttendanceApprovals(),
+    getSessionEmployee(),
   ])
   const live = approvals.dataMode === "supabase"
+  const canDecide =
+    session.role === "manager" ||
+    session.role === "hr_admin" ||
+    session.role === "super_admin"
+  const canDecideOwn =
+    session.role === "hr_admin" || session.role === "super_admin"
 
   return (
     <div className="space-y-6">
@@ -21,9 +29,8 @@ export default async function AttendancePage() {
           Attendance management
         </h2>
         <p className="mt-1 text-sm text-muted">
-          Daily punch records and the regularisation approval workflow —
-          scoped by Row-Level Security to yourself and your reporting line
-          (HR admins see the whole company).
+          Daily punch records and regularisation requests. Assigned managers
+          and HR admins can review requests within their authorized scope.
         </p>
       </div>
 
@@ -40,7 +47,14 @@ export default async function AttendancePage() {
         </Alert>
       )}
 
-      <AttendanceClient rows={rows} approvals={approvals.rows} live={live} />
+      <AttendanceClient
+        rows={rows}
+        approvals={approvals.rows}
+        live={live}
+        canDecide={canDecide}
+        canDecideOwn={canDecideOwn}
+        employeeId={session.employeeId}
+      />
     </div>
   )
 }

@@ -33,11 +33,17 @@ export default function LeaveClient({
   balances,
   holidays,
   live,
+  canDecide,
+  canDecideOwn,
+  employeeId,
 }: {
   requests: LeaveRequestWithName[]
   balances: LeaveBalanceWithName[]
   holidays: Holiday[]
   live: boolean
+  canDecide: boolean
+  canDecideOwn: boolean
+  employeeId: string | null
 }) {
   const router = useRouter()
   const [requests, setRequests] = useState(initialRequests)
@@ -48,6 +54,13 @@ export default function LeaveClient({
   const [query, setQuery] = useState("")
 
   async function decide(row: LeaveRequestWithName, decision: Decision) {
+    if (
+      !canDecide ||
+      (!canDecideOwn &&
+        (employeeId === null || row.employee_id === employeeId))
+    ) {
+      return
+    }
     if (busy) return
     setBusy(row.id)
     setToast(null)
@@ -198,7 +211,7 @@ export default function LeaveClient({
                   <th className="px-5 py-3 font-medium">Days</th>
                   <th className="px-5 py-3 font-medium">Reason</th>
                   <th className="px-5 py-3 font-medium">Status</th>
-                  <th className="px-5 py-3 text-right font-medium">Action</th>
+                  <th className="px-5 py-3 text-right font-medium">Decision</th>
                 </tr>
               </thead>
               <tbody>
@@ -233,7 +246,10 @@ export default function LeaveClient({
                         <StatusPill status={r.status} />
                       </td>
                       <td className="px-5 py-3 text-right">
-                        {r.status === "pending" ? (
+                        {r.status === "pending" &&
+                        canDecide &&
+                        (canDecideOwn ||
+                          (employeeId !== null && r.employee_id !== employeeId)) ? (
                           <span className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -265,7 +281,9 @@ export default function LeaveClient({
                             </button>
                           </span>
                         ) : (
-                          <span className="text-xs text-muted">—</span>
+                          <span className="text-xs text-muted">
+                            {r.status === "pending" ? "Awaiting approver" : "—"}
+                          </span>
                         )}
                       </td>
                     </tr>

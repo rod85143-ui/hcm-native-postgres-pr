@@ -47,10 +47,16 @@ type View = "pending" | "history"
 export default function AttendanceApprovals({
   approvals,
   live,
+  canDecide,
+  canDecideOwn,
+  employeeId,
   onApplied,
 }: {
   approvals: AttendanceAdjustmentRow[]
   live: boolean
+  canDecide: boolean
+  canDecideOwn: boolean
+  employeeId: string | null
   onApplied?: (employeeId: string, workDate: string, patch: { status: string; first_in: string | null; last_out: string | null; minutes_worked: number | null }) => void
 }) {
   const router = useRouter()
@@ -75,6 +81,13 @@ export default function AttendanceApprovals({
   const decided = useMemo(() => rows.filter((r) => r.status !== "pending"), [rows])
 
   async function decide(row: AttendanceAdjustmentRow, decision: Decision) {
+    if (
+      !canDecide ||
+      (!canDecideOwn &&
+        (employeeId === null || row.employee_id === employeeId))
+    ) {
+      return
+    }
     if (busy) return
     setBusy(row.id)
     setToast(null)
@@ -393,34 +406,40 @@ export default function AttendanceApprovals({
                   </p>
                   <p className="mt-1 text-xs italic text-muted">“{r.reason}”</p>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => decide(r, "approved")}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-200 disabled:opacity-50"
-                  >
-                    {busy === r.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => decide(r, "rejected")}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-white px-4 text-xs font-semibold text-rose-600 shadow-sm ring-1 ring-inset ring-rose-200 transition hover:bg-rose-50 focus:outline-none focus:ring-2 focus:ring-rose-100 disabled:opacity-50"
-                  >
-                    {busy === r.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    Reject
-                  </button>
-                </div>
+                {canDecide &&
+                (canDecideOwn ||
+                  (employeeId !== null && r.employee_id !== employeeId)) ? (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => decide(r, "approved")}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-200 disabled:opacity-50"
+                    >
+                      {busy === r.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => decide(r, "rejected")}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-white px-4 text-xs font-semibold text-rose-600 shadow-sm ring-1 ring-inset ring-rose-200 transition hover:bg-rose-50 focus:outline-none focus:ring-2 focus:ring-rose-100 disabled:opacity-50"
+                    >
+                      {busy === r.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      Reject
+                    </button>
+                  </div>
+                ) : (
+                  <p className="shrink-0 text-xs text-muted">Awaiting manager / HR</p>
+                )}
               </li>
             ))
           )}

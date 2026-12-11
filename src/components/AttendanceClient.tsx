@@ -51,12 +51,18 @@ export default function AttendanceClient({
   rows: initialRows,
   approvals,
   live,
+  canDecide,
+  canDecideOwn,
+  employeeId,
 }: {
   rows: AttendanceRow[]
   approvals: AttendanceAdjustmentRow[]
   live: boolean
+  canDecide: boolean
+  canDecideOwn: boolean
+  employeeId: string | null
 }) {
-  const [tab, setTab] = useState<Tab>("records")
+  const [tab, setTab] = useState<Tab>(canDecide ? "approvals" : "records")
   const [query, setQuery] = useState("")
   const [status, setStatus] = useState(ALL)
   // Local copy so demo-mode approvals instantly patch the visible records.
@@ -139,7 +145,11 @@ export default function AttendanceClient({
 
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: "records", label: "Daily records", count: rows.length },
-    { id: "approvals", label: "Approvals", count: approvals.filter((a) => a.status === "pending").length },
+    {
+      id: "approvals",
+      label: canDecide ? "Approvals inbox" : "My requests",
+      count: approvals.filter((a) => a.status === "pending").length,
+    },
   ]
 
   return (
@@ -176,7 +186,14 @@ export default function AttendanceClient({
       </div>
 
       {tab === "approvals" ? (
-        <AttendanceApprovals approvals={approvals} live={live} onApplied={handleApplied} />
+        <AttendanceApprovals
+          approvals={approvals}
+          live={live}
+          canDecide={canDecide}
+          canDecideOwn={canDecideOwn}
+          employeeId={employeeId}
+          onApplied={handleApplied}
+        />
       ) : (
         <>
           {/* Summary stats */}

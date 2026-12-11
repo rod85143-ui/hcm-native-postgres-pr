@@ -2,13 +2,23 @@ import type { Metadata } from "next"
 import Alert from "@/components/Alert"
 import LeaveClient from "@/components/LeaveClient"
 import { getLeaveManagement } from "@/lib/data"
+import { getSessionEmployee } from "@/lib/session-employee"
 
 export const metadata: Metadata = {
   title: "Leave Management · Premium BPO HCM",
 }
 
 export default async function LeavePage() {
-  const data = await getLeaveManagement()
+  const [data, session] = await Promise.all([
+    getLeaveManagement(),
+    getSessionEmployee(),
+  ])
+  const canDecide =
+    session.role === "manager" ||
+    session.role === "hr_admin" ||
+    session.role === "super_admin"
+  const canDecideOwn =
+    session.role === "hr_admin" || session.role === "super_admin"
 
   return (
     <div className="space-y-6">
@@ -16,7 +26,8 @@ export default async function LeavePage() {
         <h2 className="text-lg font-semibold text-foreground">Leave management</h2>
         <p className="mt-1 text-sm text-muted">
           Requests, balances, and the holiday calendar — scoped by RLS to
-          yourself and your reporting line (HR admins see the whole company).
+          yourself and your reporting line. Assigned managers and HR admins can
+          decide requests within their authorized scope.
         </p>
       </div>
 
@@ -34,6 +45,9 @@ export default async function LeavePage() {
         balances={data.balances}
         holidays={data.holidays}
         live={data.dataMode === "supabase"}
+        canDecide={canDecide}
+        canDecideOwn={canDecideOwn}
+        employeeId={session.employeeId}
       />
     </div>
   )
