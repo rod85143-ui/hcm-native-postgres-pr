@@ -31,7 +31,8 @@ ESS Profile + Document Viewer → `/profile/<id>` · SSO / demo login → `/logi
 
 Read **[SETUP.md](./SETUP.md)** — step-by-step configuration for Supabase
 projects, Microsoft Entra ID SSO, JWT role claims, storage buckets, the ETL
-pipeline and Vercel.
+pipeline and Vercel. For a focused Entra sign-in walkthrough, see
+**[ENTRA_CONFIG.md](./ENTRA_CONFIG.md)**.
 
 ## Ticket coverage
 

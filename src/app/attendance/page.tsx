@@ -37,12 +37,15 @@ export default async function AttendancePage() {
       {!live && (
         <Alert tone="amber" title="Demo data">
           <p>
-            Showing the bundled fixture. Sign in on staging to decide live
-            requests — approvals then update{" "}
+            Showing bundled fixtures, not Supabase records. This happens when
+            Supabase is not configured for this Vercel deployment or there is
+            no signed-in Supabase session. Configure the Supabase URL and anon
+            key in Vercel, redeploy, then sign in. Approved requests update{" "}
             <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">
               attendance_daily
             </code>{" "}
-            and write to the immutable audit trail.
+            and write to the immutable audit trail; that write also requires
+            the server-only service-role key.
           </p>
         </Alert>
       )}

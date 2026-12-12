@@ -41,6 +41,17 @@ export async function POST(request: Request) {
     )
   }
 
+  const service = decision === "approved" ? getServiceSupabaseClient() : null
+  if (decision === "approved" && !service) {
+    return NextResponse.json(
+      {
+        error:
+          "SUPABASE_SERVICE_ROLE_KEY is not configured. The approval was not changed.",
+      },
+      { status: 500 },
+    )
+  }
+
   const { data: row, error: fetchError } = await supabase
     .from("attendance_adjustments")
     .select("*")
@@ -79,31 +90,28 @@ export async function POST(request: Request) {
   // Apply the approved regularisation to attendance_daily (service role —
   // the approval above is the authorising event; the audit trigger on both
   // tables records the full before/after diff).
-  if (decision === "approved") {
-    const service = getServiceSupabaseClient()
-    if (service) {
-      const { error: applyError } = await service
-        .from("attendance_daily")
-        .upsert(
-          {
-            employee_id: row.employee_id,
-            work_date: row.work_date,
-            first_in: row.requested_first_in,
-            last_out: row.requested_last_out,
-            minutes_worked: row.requested_minutes_worked,
-            status: row.requested_status,
-          },
-          { onConflict: "employee_id,work_date" },
-        )
-      if (applyError) {
-        return NextResponse.json(
-          {
-            ok: true,
-            warning: `Decision recorded, but applying to attendance_daily failed: ${applyError.message}`,
-          },
-          { status: 200 },
-        )
-      }
+  if (decision === "approved" && service) {
+    const { error: applyError } = await service
+      .from("attendance_daily")
+      .upsert(
+        {
+          employee_id: row.employee_id,
+          work_date: row.work_date,
+          first_in: row.requested_first_in,
+          last_out: row.requested_last_out,
+          minutes_worked: row.requested_minutes_worked,
+          status: row.requested_status,
+        },
+        { onConflict: "employee_id,work_date" },
+      )
+    if (applyError) {
+      return NextResponse.json(
+        {
+          ok: true,
+          warning: `Decision recorded, but applying to attendance_daily failed: ${applyError.message}`,
+        },
+        { status: 200 },
+      )
     }
   }
 
