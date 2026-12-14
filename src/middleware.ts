@@ -1,16 +1,14 @@
+
 import { NextResponse, type NextRequest } from "next/server"
 import { createServerClient } from "@supabase/ssr"
 
-/**
- * Minimal Supabase session refresh middleware.
- * Active only when NEXT_PUBLIC_SUPABASE_URL + ANON_KEY are configured;
- * otherwise every request passes through untouched (demo mode).
- */
 export async function middleware(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+
+  // Preserve demo-mode behavior if Supabase is not configured.
   if (!url || !anonKey) {
-    return NextResponse.next()
+    return NextResponse.next({ request })
   }
 
   let response = NextResponse.next({ request })
@@ -20,19 +18,26 @@ export async function middleware(request: NextRequest) {
       getAll() {
         return request.cookies.getAll()
       },
+
       setAll(cookiesToSet) {
-        cookiesToSet.forEach(({ name, value }) =>
-          request.cookies.set(name, value),
-        )
+        // Update request cookies so downstream server code
+        // sees the refreshed session.
+        cookiesToSet.forEach(({ name, value }) => {
+          request.cookies.set(name, value)
+        })
+
+        // Recreate response with updated request cookies.
         response = NextResponse.next({ request })
-        cookiesToSet.forEach(({ name, value, options }) =>
-          response.cookies.set(name, value, options),
-        )
+
+        // Forward refreshed cookies to the browser.
+        cookiesToSet.forEach(({ name, value, options }) => {
+          response.cookies.set(name, value, options)
+        })
       },
     },
   })
 
-  // Refreshes the auth session (if any) and keeps cookies in sync.
+  // Validate and refresh the authentication session.
   await supabase.auth.getUser()
 
   return response
