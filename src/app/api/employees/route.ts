@@ -12,7 +12,7 @@ function optionalUuid(value: unknown): string | null | undefined {
 export async function POST(request: Request) {
   const access = await getHrAdminAccess()
   if (!access.supabase) {
-    return NextResponse.json({ error: access.error }, { status: access.status })
+    return NextResponse.json({ error: access.error }, { status: access.status ?? 503 })
   }
 
   let body: Record<string, unknown>

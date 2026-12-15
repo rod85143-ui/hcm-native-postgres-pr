@@ -1,11 +1,9 @@
 /**
  * Data-access layer for the HCM staging shell.
  *
- * - When NEXT_PUBLIC_SUPABASE_URL + ANON_KEY are configured, every function
- *   queries live staging Postgres via the directory_profiles view / tables
- *   (RLS enforced by Supabase).
- * - Otherwise it serves the bundled demo fixture (same shapes as generated
- *   types) so the UI renders without schema errors (HCM-T5 acceptance).
+ * - Authenticated requests query Supabase through the user's RLS-scoped client.
+ * - Bundled fixtures are available only in explicitly enabled local demo mode.
+ *   Missing configuration or authentication never selects demo data.
  */
 import {
   demoAttendance,
@@ -159,6 +157,13 @@ async function directoryMap(
   return new Map<string, DirectoryProfile>(profiles.map((profile) => [profile.id, profile]))
 }
 
+function throwQueryError(
+  error: { message: string } | null,
+  context: string,
+): void {
+  if (error) throw new Error(`${context}: ${error.message}`)
+}
+
 function buildOrgTree(profiles: DirectoryProfile[]): OrgNode[] {
   const byId = new Map(profiles.map((p) => [p.id, p]))
   const counts = new Map<string, number>()
@@ -222,16 +227,17 @@ export async function getEmployeeDetail(
       .select("*")
       .eq("id", employeeId)
       .maybeSingle()
-    if (error || !employee) return null
+    throwQueryError(error, "employees")
+    if (!employee) return null
 
     const [
-      { data: departments },
-      { data: locations },
-      { data: leaveTypes },
-      { data: balances },
-      { data: requests },
-      { data: documents },
-      { data: holidays },
+      departmentsResult,
+      locationsResult,
+      leaveTypesResult,
+      balancesResult,
+      requestsResult,
+      documentsResult,
+      holidaysResult,
     ] = await Promise.all([
       supabase.from("departments").select("*"),
       supabase.from("locations").select("*"),
@@ -241,6 +247,13 @@ export async function getEmployeeDetail(
       supabase.from("employee_documents").select("*").eq("employee_id", employeeId),
       supabase.from("holidays").select("*"),
     ])
+    throwQueryError(departmentsResult.error, "departments")
+    throwQueryError(locationsResult.error, "locations")
+    throwQueryError(leaveTypesResult.error, "leave_types")
+    throwQueryError(balancesResult.error, "leave_balances")
+    throwQueryError(requestsResult.error, "leave_requests")
+    throwQueryError(documentsResult.error, "employee_documents")
+    throwQueryError(holidaysResult.error, "holidays")
 
     const directory = await getDirectory()
     const manager = employee.manager_id
@@ -248,12 +261,12 @@ export async function getEmployeeDetail(
       : null
     const reports = directory.filter((d) => d.manager_id === employeeId)
 
-    const lt = new Map((leaveTypes ?? []).map((t) => [t.id, t]))
+    const lt = new Map((leaveTypesResult.data ?? []).map((t) => [t.id, t]))
 
     return {
       employee,
-      department: departments?.find((d) => d.id === employee.department_id) ?? null,
-      location: locations?.find((l) => l.id === employee.location_id) ?? null,
+      department: departmentsResult.data?.find((d) => d.id === employee.department_id) ?? null,
+      location: locationsResult.data?.find((l) => l.id === employee.location_id) ?? null,
       manager: manager
         ? {
             id: manager.id,
@@ -263,16 +276,16 @@ export async function getEmployeeDetail(
           }
         : null,
       reports,
-      leaveBalances: (balances ?? []).map((b) => ({
+      leaveBalances: (balancesResult.data ?? []).map((b) => ({
         ...b,
         leave_type_name: lt.get(b.leave_type_id)?.name ?? "Unknown",
       })),
-      leaveRequests: (requests ?? []).map((r) => ({
+      leaveRequests: (requestsResult.data ?? []).map((r) => ({
         ...r,
         leave_type_name: lt.get(r.leave_type_id)?.name ?? "Unknown",
       })),
-      documents: documents ?? [],
-      holidays: holidays ?? [],
+      documents: documentsResult.data ?? [],
+      holidays: holidaysResult.data ?? [],
     }
   }
 
@@ -323,21 +336,23 @@ export async function getEmployeeDetail(
 export async function getDashboardStats(): Promise<DashboardStats> {
   const supabase = await getLiveSupabaseClient()
   if (supabase) {
-    const [{ data: dir }, { count: pending }] = await Promise.all([
+    const [directoryResult, pendingResult] = await Promise.all([
       supabase.from("directory_profiles").select("*"),
       supabase
         .from("leave_requests")
         .select("id", { count: "exact", head: true })
         .eq("status", "pending"),
     ])
-    const profiles = dir ?? []
+    throwQueryError(directoryResult.error, "directory_profiles")
+    throwQueryError(pendingResult.error, "leave_requests pending count")
+    const profiles = directoryResult.data ?? []
     return {
       totalEmployees: profiles.length,
       activeEmployees: profiles.filter((p) => p.employment_status === "active").length,
       onLeaveEmployees: profiles.filter((p) => p.employment_status === "on_leave").length,
       departments: new Set(profiles.map((p) => p.department_id)).size,
       locations: new Set(profiles.map((p) => p.location)).size,
-      pendingLeaveRequests: pending ?? 0,
+      pendingLeaveRequests: pendingResult.count ?? 0,
       dataMode: "supabase",
     }
   }
@@ -360,7 +375,8 @@ export async function getDashboardStats(): Promise<DashboardStats> {
 export async function getLeaveTypes(): Promise<LeaveType[]> {
   const supabase = await getLiveSupabaseClient()
   if (supabase) {
-    const { data } = await supabase.from("leave_types").select("*").order("code")
+    const { data, error } = await supabase.from("leave_types").select("*").order("code")
+    throwQueryError(error, "leave_types")
     return data ?? []
   }
   return demoLeaveTypes
@@ -426,6 +442,10 @@ export async function getLeaveManagement(): Promise<LeaveManagementData> {
       supabase.from("holidays").select("*").order("holiday_date"),
       directoryMap(supabase),
     ])
+    throwQueryError(req.error, "leave_requests")
+    throwQueryError(bal.error, "leave_balances")
+    throwQueryError(types.error, "leave_types")
+    throwQueryError(hol.error, "holidays")
     const lt = new Map((types.data ?? []).map((t) => [t.id, t]))
     return {
       requests: (req.data ?? []).map((r) => ({
@@ -522,6 +542,8 @@ export async function getHrTasks(): Promise<HrTasksData> {
         .select("id", { count: "exact", head: true })
         .eq("status", "pending"),
     ])
+    throwQueryError(logs.error, "audit_logs")
+    throwQueryError(pending.error, "leave_requests pending count")
     return {
       auditLogs: logs.data ?? [],
       integrity: computeIntegrity([...directory.values()]),
@@ -668,7 +690,9 @@ export async function getDashboardData(): Promise<DashboardData> {
     ])
 
     const profiles = [...directory.values()]
-    if (attendance.error) throw new Error(`attendance_daily: ${attendance.error.message}`)
+    throwQueryError(attendance.error, "attendance_daily")
+    throwQueryError(holidays.error, "holidays")
+    throwQueryError(hires.error, "employees")
     const attendanceRows: AttendanceRow[] = (attendance.data ?? []).map((r) => {
       const profile = directory.get(r.employee_id)
       return {

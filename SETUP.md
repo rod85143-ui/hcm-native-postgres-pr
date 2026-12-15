@@ -18,7 +18,7 @@ hcm-platform/
 │   ├── lib/                    # data-access layer + Supabase clients
 │   └── types/database.types.ts # Supabase TypeScript definitions (HCM-T5)
 ├── supabase/
-│   ├── migrations/00001…00019  # versioned SQL (DDL, RLS, view, audit, indexes,
+│   ├── migrations/00001…00020  # versioned SQL (DDL, RLS, view, audit, indexes,
 │   │                           #   org validation, storage, JWT hook,
 │   │                           #   attendance approvals)
 │   ├── seed.sql                # staging fixture (1 exec, 2 managers, 5 employees)
@@ -51,6 +51,10 @@ hcm-platform/
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY` (anon/public key)
    - `SUPABASE_SERVICE_ROLE_KEY` (server-only API routes; never expose to the browser)
    - `HCM_DATABASE_URL` (pooled DB connection string, ETL only)
+
+For local fixture-only development, set `HCM_DEMO_MODE=true` in `.env.local`.
+This mode is honored only by `next dev`; it does not bypass authentication in
+staging or production. Leave it unset or `false` for deployed environments.
 
 ### Deploy the schema
 
@@ -118,6 +122,12 @@ Migrations `00012_harden_sso_jwt_hook.sql` and
 - resolves the role from `user_roles`,
 - injects `user_role`, `employee_id`, `department_id` into Azure access tokens.
 
+Migration `00020_current_user_role_authorization.sql` makes the current
+`user_roles` mapping authoritative for RLS instead of trusting potentially
+stale JWT role/employee claims. It also removes access for terminated mapped
+employees and restricts the directory view to mapped active employees and
+explicitly privileged roles.
+
 Activate it in **Authentication → Hooks → Customize Access Token (JWT) claims**
 → select `custom_access_token_hook` (or `supabase/config.toml`:
 
@@ -176,13 +186,12 @@ cp .env.example .env.local    # fill URL, anon key, and server-only service role
 npm run dev                  # http://localhost:3000
 ```
 
-- **Demo mode**: with no env vars (or not signed in) the UI renders the bundled
-  fixture (1 executive, 2 managers, 5 employees) — same shapes as the
-  generated types, so screens assemble with no schema errors (HCM-T5
-  acceptance).
-- **Live mode**: signed-in users read from `directory_profiles` / tables
-  under their RLS scope (all read policies are `to authenticated`, so the
-  top-bar pill shows “Demo data” until you sign in at `/login`).
+- **Local demo mode**: explicitly set `HCM_DEMO_MODE=true` in `.env.local`.
+  This fixture mode is honored only by `next dev`; it is never enabled by
+  missing configuration or by an unauthenticated visitor in staging/production.
+- **Live mode**: set the Supabase URL and anon key, then sign in at `/login`.
+  Internal routes require a verified Supabase session and table access remains
+  scoped by the database's RLS policies.
 - **Screens**: ESS Dashboard (attendance flags, leave/request summaries,
   approvals inbox), Directory, Org Chart,
   **Attendance** (`/attendance` — trend + status-mix charts, daily punch
@@ -316,8 +325,8 @@ Ticket → check mapping:
 
 | Symptom | Fix |
 |---|---|
-| App shows “Demo data” pill | `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` missing in `.env.local` (restart dev server after edit) |
+| App shows “Demo data” pill | Demo mode is intentionally local-only; set `HCM_DEMO_MODE=true` in `.env.local` and restart `next dev`. Deployed environments must never enable demo mode. |
 | Directory empty with “Live Postgres” pill | user is not authenticated (`/login`) or no employees seeded — run `seed.sql` / ETL |
-| Signed URL fails | use a bucket-relative path `<employee_id>/...`; check Storage RLS + `employee_id` claim in the JWT |
+| Signed URL fails | use a bucket-relative path `<employee_id>/...`; check the user's active `user_roles` mapping and Storage RLS |
 | ETL `permission denied` | you used the direct (5432) URL with a role that lacks table grants — use the pooled URL / postgres role |
 | `supabase db push` says project has drift | run `supabase db diff` first; migrations were authored to apply to a fresh project |

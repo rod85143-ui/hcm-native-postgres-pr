@@ -1,5 +1,6 @@
 import type { Metadata } from "next"
 import LoginForm from "@/components/LoginForm"
+import { isLocalDemoMode } from "@/lib/app-config"
 
 export const metadata: Metadata = {
   title: "Sign in · Premium BPO HCM",
@@ -7,5 +8,5 @@ export const metadata: Metadata = {
 }
 
 export default function LoginPage() {
-  return <LoginForm />
+  return <LoginForm demoModeEnabled={isLocalDemoMode()} />
 }

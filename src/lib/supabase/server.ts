@@ -2,6 +2,7 @@ import { cookies } from "next/headers"
 import { createClient } from "@supabase/supabase-js"
 import { createServerClient } from "@supabase/ssr"
 import type { Database } from "@/types/database.types"
+import { isLocalDemoMode } from "@/lib/app-config"
 
 /**
  * Server-side Supabase client bound to the request cookies (RLS applies as the
@@ -33,26 +34,48 @@ export async function createServerSupabaseClient() {
 }
 
 /**
- * Live-data client: only when Supabase is configured AND the visitor is
- * actually signed in. Anonymous visitors get the demo fixture instead of
- * empty RLS-filtered result sets (all read policies are `to authenticated`).
+ * Returns null only when explicit local demo mode is enabled. Live requests
+ * require both Supabase configuration and a verified signed-in user.
  */
 export async function getLiveSupabaseClient() {
+  if (isLocalDemoMode()) return null
+
   const supabase = await createServerSupabaseClient()
-  if (!supabase) return null
+  if (!supabase) {
+    throw new Error("Supabase is not configured. Live application data is unavailable.")
+  }
   const {
     data: { user },
+    error,
   } = await supabase.auth.getUser()
-  return user ? supabase : null
+  if (error) {
+    throw new Error(`Could not verify the Supabase session: ${error.message}`)
+  }
+  if (!user) {
+    throw new Error("Authentication required to access live application data.")
+  }
+  return supabase
 }
 
-/** Signed-in session user, or null (demo mode). */
+/** Verified signed-in session user, or null when no Supabase session exists. */
 export async function getServerUser() {
   const supabase = await createServerSupabaseClient()
   if (!supabase) return null
   const {
     data: { user },
+    error,
   } = await supabase.auth.getUser()
+  if (error) {
+    // A missing session (anonymous request / demo mode) is a normal state,
+    // not a verification failure — callers expect null in that case.
+    if (
+      error.name === "AuthSessionMissingError" ||
+      error.code === "session_not_found"
+    ) {
+      return null
+    }
+    throw new Error(`Could not verify the Supabase session: ${error.message}`)
+  }
   return user ?? null
 }
 

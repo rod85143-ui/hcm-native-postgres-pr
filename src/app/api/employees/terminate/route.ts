@@ -6,7 +6,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export async function POST(request: Request) {
   const access = await getHrAdminAccess()
   if (!access.supabase) {
-    return NextResponse.json({ error: access.error }, { status: access.status })
+    return NextResponse.json({ error: access.error }, { status: access.status ?? 503 })
   }
 
   let body: { employee_id?: unknown; termination_date?: unknown; replacement_manager_id?: unknown }

@@ -1,10 +1,12 @@
 import type { Metadata } from "next"
+import { headers } from "next/headers"
 import "@fontsource-variable/inter"
 import "./globals.css"
 import AppShell from "@/components/AppShell"
-import { getDashboardStats, getDirectory } from "@/lib/data"
+import { getDirectory } from "@/lib/data"
 import { getServerUser } from "@/lib/supabase/server"
 import { getHrAdminAccess } from "@/lib/hr-admin"
+import { isLocalDemoMode } from "@/lib/app-config"
 import type { SessionUserChip } from "@/components/TopBar"
 
 export const metadata: Metadata = {
@@ -18,32 +20,32 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode
 }>) {
-  // The top bar shows a live/demo data-mode pill and the signed-in user;
-  // resolve both once per render.
-  const stats = await getDashboardStats()
-  const hrAdminAccess = await getHrAdminAccess()
+  const demoMode = isLocalDemoMode()
+  const requestHeaders = await headers()
+  const isLoginPage = requestHeaders.get("x-hcm-pathname") === "/login"
+  const [sessionUser, hrAdminAccess] = await Promise.all([
+    isLoginPage ? Promise.resolve(null) : getServerUser(),
+    getHrAdminAccess(),
+  ])
 
   let user: SessionUserChip | null = null
-  if (stats.dataMode === "supabase") {
-    const sessionUser = await getServerUser()
-    if (sessionUser?.email) {
-      const directory = await getDirectory()
-      const me = directory.find((p) => p.work_email === sessionUser.email)
-      user = me
-        ? {
-            name: me.full_name || sessionUser.email,
-            title: me.title || "Employee",
-            profilePath: `/profile/${me.id}`,
-          }
-        : { name: sessionUser.email, title: "Signed in", profilePath: "/" }
-    }
+  if (!demoMode && sessionUser?.email) {
+    const directory = await getDirectory()
+    const me = directory.find((p) => p.work_email === sessionUser.email)
+    user = me
+      ? {
+          name: me.full_name || sessionUser.email,
+          title: me.title || "Employee",
+          profilePath: `/profile/${me.id}`,
+        }
+      : { name: sessionUser.email, title: "Signed in", profilePath: "/" }
   }
 
   return (
     <html lang="en">
       <body className="antialiased">
         <AppShell
-          dataMode={stats.dataMode}
+          dataMode={demoMode ? "demo" : "supabase"}
           user={user}
           isHrAdmin={Boolean(hrAdminAccess.supabase)}
         >

@@ -3,6 +3,7 @@ import {
   createServerSupabaseClient,
   getServiceSupabaseClient,
 } from "@/lib/supabase/server"
+import { safeInternalPath } from "@/lib/auth-redirect"
 
 export async function GET(request: Request) {
   const callbackUrl = new URL(request.url)
@@ -13,7 +14,7 @@ export async function GET(request: Request) {
 
   const supabase = await createServerSupabaseClient()
   if (!supabase) {
-    return NextResponse.json({ error: "Supabase is not configured." }, { status: 500 })
+    return NextResponse.json({ error: "Supabase is not configured." }, { status: 503 })
   }
   const rejectSession = async (message: string, status: number) => {
     const { error: signOutError } = await supabase.auth.signOut()
@@ -49,7 +50,7 @@ export async function GET(request: Request) {
   if (!service) {
     return rejectSession(
       "SUPABASE_SERVICE_ROLE_KEY is required to initialize SSO roles.",
-      500,
+      503,
     )
   }
 
@@ -131,12 +132,6 @@ export async function GET(request: Request) {
     )
   }
 
-  const requestedNext = callbackUrl.searchParams.get("next")
-  const next =
-    requestedNext?.startsWith("/") &&
-    !requestedNext.startsWith("//") &&
-    !requestedNext.includes("\\")
-      ? requestedNext
-      : "/"
+  const next = safeInternalPath(callbackUrl.searchParams.get("next"))
   return NextResponse.redirect(new URL(next, callbackUrl.origin))
 }

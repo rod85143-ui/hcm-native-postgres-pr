@@ -5,8 +5,13 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ArrowLeft, Building2, CircleAlert, Loader2, LogIn } from "lucide-react"
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client"
+import { safeInternalPath } from "@/lib/auth-redirect"
 
-export default function LoginForm() {
+export default function LoginForm({
+  demoModeEnabled,
+}: {
+  demoModeEnabled: boolean
+}) {
   const router = useRouter()
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -15,6 +20,9 @@ export default function LoginForm() {
   const ssoReady = isSupabaseConfigured()
 
   const handleSignIn = async () => {
+    const nextPath = safeInternalPath(
+      new URLSearchParams(window.location.search).get("next"),
+    )
     const supabase = createClient()
     if (!supabase) {
       setError("Supabase is not configured on this client.")
@@ -25,7 +33,7 @@ export default function LoginForm() {
     const { error: oauthError } = await supabase.auth.signInWithOAuth({
       provider: "azure",
       options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=%2F`,
+        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
         scopes: "email",
       },
     })
@@ -39,6 +47,9 @@ export default function LoginForm() {
   /** Demo account sign-in (email + password) for the staging review. */
   const handleDemoSignIn = async (e: React.FormEvent) => {
     e.preventDefault()
+    const nextPath = safeInternalPath(
+      new URLSearchParams(window.location.search).get("next"),
+    )
     const supabase = createClient()
     if (!supabase) {
       setError("Supabase is not configured on this client.")
@@ -55,7 +66,7 @@ export default function LoginForm() {
       setLoading(false)
       return
     }
-    router.push("/")
+    router.replace(nextPath)
     router.refresh()
   }
 
@@ -105,8 +116,8 @@ export default function LoginForm() {
             </button>
             <p className="mt-4 flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-800 ring-1 ring-inset ring-amber-200" role="note">
               <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-              SSO requires Supabase env configuration — see SETUP.md. Viewing demo
-              mode.
+              Supabase is not configured. Sign-in is unavailable until the
+              deployment has valid Supabase settings.
             </p>
           </>
         )}
@@ -181,15 +192,17 @@ export default function LoginForm() {
         )}
       </div>
 
-      <p className="mt-6 text-center">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2 text-sm font-medium text-muted transition hover:text-indigo-700"
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          Continue in demo mode
-        </Link>
-      </p>
+      {demoModeEnabled && (
+        <p className="mt-6 text-center">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 text-sm font-medium text-muted transition hover:text-indigo-700"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            Continue in local demo mode
+          </Link>
+        </p>
+      )}
     </div>
   )
 }

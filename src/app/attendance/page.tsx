@@ -3,6 +3,7 @@ import Alert from "@/components/Alert"
 import AttendanceClient from "@/components/AttendanceClient"
 import { getAttendance, getAttendanceApprovals } from "@/lib/data"
 import { getSessionEmployee } from "@/lib/session-employee"
+import { isLocalDemoMode } from "@/lib/app-config"
 
 export const metadata: Metadata = {
   title: "Attendance · Premium BPO HCM",
@@ -14,6 +15,27 @@ export default async function AttendancePage() {
     getAttendanceApprovals(),
     getSessionEmployee(),
   ])
+  if (session.error && !isLocalDemoMode()) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="text-lg font-semibold text-foreground">
+            Attendance management
+          </h2>
+          <p className="mt-1 text-sm text-muted">
+            Daily punch records and regularisation requests. Assigned managers
+            and HR admins can review requests within their authorized scope.
+          </p>
+        </div>
+        <Alert tone="amber" title="Employee access required">
+          <p>
+            {session.error} Sign in with an account mapped to your employee
+            record to view live attendance.
+          </p>
+        </Alert>
+      </div>
+    )
+  }
   const live = approvals.dataMode === "supabase"
   const canDecide =
     session.role === "manager" ||
@@ -37,10 +59,10 @@ export default async function AttendancePage() {
       {!live && (
         <Alert tone="amber" title="Demo data">
           <p>
-            Showing bundled fixtures, not Supabase records. This happens when
-            Supabase is not configured for this Vercel deployment or there is
-            no signed-in Supabase session. Configure the Supabase URL and anon
-            key in Vercel, redeploy, then sign in. Approved requests update{" "}
+            Showing bundled local fixtures, not Supabase records. Demo mode is
+            enabled only for local development and changes are not persisted.
+            Live attendance requires a signed-in Supabase session. Approved
+            requests update{" "}
             <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">
               attendance_daily
             </code>{" "}

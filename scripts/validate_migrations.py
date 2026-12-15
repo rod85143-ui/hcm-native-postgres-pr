@@ -35,6 +35,7 @@ HR_UNMAPPED_USER = "99999999-9999-4999-8999-999999999993"
 ABDULLAH_USER = "99999999-9999-4999-8999-999999999994"
 AHSAN_USER = "99999999-9999-4999-8999-999999999995"
 AMEED_USER = "99999999-9999-4999-8999-999999999996"
+TERM_USER = "99999999-9999-4999-8999-999999999997"
 
 results = []
 
@@ -110,13 +111,16 @@ def run_checks(db):
           ('{HR_USER}', 'sana.malik@premiumbposolutions.com'),
           ('{ABDULLAH_USER}', 'muhammad.abdullah@premiumbposolutions.com'),
           ('{AHSAN_USER}', 'ahsanaliko9456@gmail.com'),
-          ('{AMEED_USER}', 'premiumbposolutionhr@gmail.com')
+          ('{AMEED_USER}', 'premiumbposolutionhr@gmail.com'),
+          ('{HR_UNMAPPED_USER}', 'unmapped.hr@example.com'),
+          ('{TERM_USER}', 'terminated.employee@example.com')
         on conflict (id) do nothing;
     """)
     run(f"""
         insert into public.user_roles (user_id, employee_id, role) values
           ('{NOOR_USER}', '{NOOR}', 'employee'),
-          ('{HR_USER}', '{HR_SANA}', 'hr_admin')
+          ('{HR_USER}', '{HR_SANA}', 'hr_admin'),
+          ('{HR_UNMAPPED_USER}', null, 'hr_admin')
         on conflict (user_id) do nothing;
     """)
     run(open(DEMO_ROLES).read())
@@ -175,7 +179,7 @@ def run_checks(db):
     hr_unmapped_claims = json.dumps({
         "sub": HR_UNMAPPED_USER,
         "role": "authenticated",
-        "user_role": "hr_admin",
+        "user_role": "employee",
     })
     run("reset role;")
     run("set role authenticated;")
@@ -183,6 +187,27 @@ def run_checks(db):
     hr_employees = scalar("select count(*) from public.employees")
     check("B5a: hr_admin without employee mapping can read employee rows",
           hr_employees == 10, f"got {hr_employees}")
+
+    run("reset role;")
+    run(f"""
+      update public.user_roles
+         set role = 'employee'
+       where user_id = '{HR_UNMAPPED_USER}'
+    """)
+    stale_hr_claims = json.dumps({
+        "sub": HR_UNMAPPED_USER,
+        "role": "authenticated",
+        "user_role": "hr_admin",
+    })
+    run("set role authenticated;")
+    run(f"select set_config('request.jwt.claims', '{stale_hr_claims}', false);")
+    revoked_role = scalar("select public.jwt_role()::text")
+    revoked_employee_rows = scalar("select count(*) from public.employees")
+    check(
+        "B5a1: current user_roles revocation overrides a stale HR JWT claim",
+        revoked_role == "employee" and revoked_employee_rows == 0,
+        f"role={revoked_role}, visible employees={revoked_employee_rows}",
+    )
 
     run("reset role;")
     run("set role authenticated;")
@@ -224,7 +249,7 @@ def run_checks(db):
     run("reset role;")
     run("set role authenticated;")
     mgr_claims = json.dumps({
-        "sub": NOOR_USER, "role": "authenticated", "user_role": "manager",
+        "sub": ABDULLAH_USER, "role": "authenticated", "user_role": "employee",
         "employee_id": "aaaa0002-0000-4000-8000-000000000002",
     })
     run(f"select set_config('request.jwt.claims', '{mgr_claims}', false);")
@@ -400,6 +425,10 @@ def run_checks(db):
          'Test', 'Report', 'test.report@example.com', 'Test Analyst',
          'aaaa0009-0000-4000-8000-000000000009', 'active', date '2026-12-12')
     """)
+    run(f"""
+      insert into public.user_roles (user_id, employee_id, role)
+      values ('{TERM_USER}', 'aaaa0099-0000-4000-8000-000000000099', 'employee')
+    """)
     run("set role authenticated;")
     run(f"select set_config('request.jwt.claims', '{hr_claims}', false);")
     run("""
@@ -407,6 +436,12 @@ def run_checks(db):
         'aaaa0009-0000-4000-8000-000000000009',
         date '2026-12-12',
         'aaaa0002-0000-4000-8000-000000000002'
+      )
+    """)
+    run("""
+      select public.hr_terminate_employee(
+        'aaaa0099-0000-4000-8000-000000000099',
+        date '2026-12-12'
       )
     """)
     run("reset role;")
@@ -431,6 +466,25 @@ def run_checks(db):
         and reassigned_manager == "aaaa0002-0000-4000-8000-000000000002"
         and termination_actor == HR_USER,
         f"status={terminated_status}, manager={reassigned_manager}, actor={termination_actor}",
+    )
+    terminated_claims = json.dumps({
+        "sub": TERM_USER,
+        "role": "authenticated",
+        "user_role": "hr_admin",
+        "employee_id": "aaaa0099-0000-4000-8000-000000000099",
+    })
+    run("set role authenticated;")
+    run(f"select set_config('request.jwt.claims', '{terminated_claims}', false);")
+    terminated_role = scalar("select public.jwt_role()::text")
+    terminated_employee_id = scalar("select public.jwt_employee_id()::text")
+    terminated_employee_rows = scalar("select count(*) from public.employees")
+    check(
+        "D8: termination immediately removes mapped-user access despite stale JWT claims",
+        terminated_role == "employee"
+        and terminated_employee_id is None
+        and terminated_employee_rows == 0,
+        f"role={terminated_role}, employee_id={terminated_employee_id}, "
+        f"visible employees={terminated_employee_rows}",
     )
 
     # ------------------------------------------------ E. JWT hook (HCM-T2)

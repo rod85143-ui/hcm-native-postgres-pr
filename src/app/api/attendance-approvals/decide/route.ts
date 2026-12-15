@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server"
 import { getServiceSupabaseClient } from "@/lib/supabase/server"
 import { getSessionEmployee } from "@/lib/session-employee"
+import { canDecideForEmployee } from "@/lib/authorization"
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 /**
  * POST /api/attendance-approvals/decide
@@ -15,26 +18,32 @@ import { getSessionEmployee } from "@/lib/session-employee"
  *    immutable audit trail via the log_row_changes() triggers.
  */
 export async function POST(request: Request) {
-  const { supabase, employeeId } = await getSessionEmployee()
+  const { supabase, employeeId, role, error, status } = await getSessionEmployee()
   if (!supabase) {
-    return NextResponse.json({ error: "Supabase is not configured." }, { status: 500 })
+    return NextResponse.json({ error }, { status: status ?? 503 })
+  }
+  if (error) {
+    return NextResponse.json({ error }, { status: status ?? 503 })
   }
   if (!employeeId) {
-    return NextResponse.json(
-      { error: "Sign in required — demo mode has no live workflow." },
-      { status: 401 },
-    )
+    return NextResponse.json({ error: "Employee mapping required." }, { status: 403 })
+  }
+  if (role !== "manager" && role !== "hr_admin" && role !== "super_admin") {
+    return NextResponse.json({ error: "Attendance-approval permission required." }, { status: 403 })
   }
 
-  let body: { id?: string; decision?: string }
+  let body: unknown
   try {
     body = await request.json()
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 })
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 })
+  }
 
-  const { id, decision } = body
-  if (!id || (decision !== "approved" && decision !== "rejected")) {
+  const { id, decision } = body as { id?: unknown; decision?: unknown }
+  if (typeof id !== "string" || !UUID.test(id) || (decision !== "approved" && decision !== "rejected")) {
     return NextResponse.json(
       { error: 'Provide `id` (uuid) and `decision` ("approved" | "rejected").' },
       { status: 400 },
@@ -57,11 +66,29 @@ export async function POST(request: Request) {
     .select("*")
     .eq("id", id)
     .maybeSingle()
-  if (fetchError || !row) {
+  if (fetchError) {
     return NextResponse.json(
-      { error: "Request not found or not visible under RLS." },
+      { error: `Unable to load attendance request: ${fetchError.message}` },
+      { status: 500 },
+    )
+  }
+  if (!row) {
+    return NextResponse.json(
+      { error: "Request not found." },
       { status: 404 },
     )
+  }
+  const authorization = await canDecideForEmployee(
+    supabase,
+    employeeId,
+    role,
+    row.employee_id,
+  )
+  if (authorization.error) {
+    return NextResponse.json({ error: authorization.error }, { status: 503 })
+  }
+  if (!authorization.allowed) {
+    return NextResponse.json({ error: "Attendance-approval permission required." }, { status: 403 })
   }
   if (row.status !== "pending") {
     return NextResponse.json(
@@ -71,7 +98,7 @@ export async function POST(request: Request) {
   }
 
   const now = new Date().toISOString()
-  const { error: updateError } = await supabase
+  const { data: updated, error: updateError } = await supabase
     .from("attendance_adjustments")
     .update({
       status: decision,
@@ -80,10 +107,23 @@ export async function POST(request: Request) {
       updated_at: now,
     })
     .eq("id", id)
+    .select("id")
+    .maybeSingle()
   if (updateError) {
     return NextResponse.json(
-      { error: `Decision rejected by RLS: ${updateError.message}` },
-      { status: 403 },
+      {
+        error:
+          updateError.code === "42501"
+            ? "Decision rejected by database authorization."
+            : `Unable to record the decision: ${updateError.message}`,
+      },
+      { status: updateError.code === "42501" ? 403 : 500 },
+    )
+  }
+  if (!updated) {
+    return NextResponse.json(
+      { error: "The request changed or is no longer authorized." },
+      { status: 409 },
     )
   }
 
@@ -107,10 +147,10 @@ export async function POST(request: Request) {
     if (applyError) {
       return NextResponse.json(
         {
-          ok: true,
-          warning: `Decision recorded, but applying to attendance_daily failed: ${applyError.message}`,
+          error: `Decision recorded, but applying it to attendance_daily failed: ${applyError.message}`,
+          decisionRecorded: true,
         },
-        { status: 200 },
+        { status: 500 },
       )
     }
   }

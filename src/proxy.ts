@@ -1,50 +1,147 @@
 
 import { NextResponse, type NextRequest } from "next/server"
 import { createServerClient } from "@supabase/ssr"
+import { safeInternalPath } from "@/lib/auth-redirect"
+import { isLocalDemoMode } from "@/lib/app-config"
 
 export async function proxy(request: NextRequest) {
+  const { pathname, search } = request.nextUrl
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-
-  // Preserve demo-mode behavior if Supabase is not configured.
-  if (!url || !anonKey) {
-    return NextResponse.next({ request })
+  const isApi = pathname === "/api" || pathname.startsWith("/api/")
+  const isLogin = pathname === "/login"
+  const isCallback = pathname === "/auth/callback"
+  const demoMode = isLocalDemoMode()
+  const nextResponse = () => {
+    const headers = new Headers(request.headers)
+    headers.set("x-hcm-pathname", pathname)
+    return NextResponse.next({ request: { headers } })
   }
 
-  let response = NextResponse.next({ request })
+  const unavailable = (message: string) =>
+    isApi
+      ? NextResponse.json({ error: message }, { status: 503 })
+      : new NextResponse(message, { status: 503 })
+  const forbidden = (message: string) =>
+    isApi
+      ? NextResponse.json({ error: message }, { status: 403 })
+      : new NextResponse(message, { status: 403 })
 
+  if (!url || !anonKey) {
+    if (demoMode || isLogin || isCallback) {
+      return nextResponse()
+    }
+    return unavailable("Supabase is not configured for this deployment.")
+  }
+
+  let response = nextResponse()
   const supabase = createServerClient(url, anonKey, {
-    cookies: {
-      getAll() {
-        return request.cookies.getAll()
+      cookies: {
+        getAll() {
+          return request.cookies.getAll()
+        },
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value }) =>
+            request.cookies.set(name, value),
+          )
+          response = nextResponse()
+          cookiesToSet.forEach(({ name, value, options }) =>
+            response.cookies.set(name, value, options),
+          )
+        },
       },
+    })
 
-      setAll(cookiesToSet) {
-        // Update request cookies so downstream server code
-        // sees the refreshed session.
-        cookiesToSet.forEach(({ name, value }) => {
-          request.cookies.set(name, value)
-        })
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser()
 
-        // Recreate response with updated request cookies.
-        response = NextResponse.next({ request })
+  if (error && !demoMode) {
+    // No session cookie is the normal anonymous state — fall through so the
+    // request is redirected to /login below instead of failing with 503.
+    const isMissingSession =
+      error.name === "AuthSessionMissingError" ||
+      error.code === "session_not_found"
+    if (!isMissingSession && !isLogin && !isCallback) {
+      return unavailable("Unable to verify your sign-in with Supabase right now.")
+    }
+  }
 
-        // Forward refreshed cookies to the browser.
-        cookiesToSet.forEach(({ name, value, options }) => {
-          response.cookies.set(name, value, options)
-        })
-      },
-    },
-  })
+  let accountAuthorized = demoMode
+  if (user && !demoMode) {
+    const { data: role, error: roleError } = await supabase
+      .from("user_roles")
+      .select("employee_id, role")
+      .eq("user_id", user.id)
+      .maybeSingle()
+    if (roleError) {
+      return unavailable("Unable to verify your employee account with Supabase.")
+    }
+    if (!role) {
+      if (!isLogin && !isCallback) {
+        return forbidden("This account is not mapped to an HCM employee.")
+      }
+    } else if (!role.employee_id) {
+      if (["hr_admin", "super_admin", "finance_admin"].includes(role.role)) {
+        accountAuthorized = true
+      } else if (!isLogin && !isCallback) {
+        return forbidden("This account is not mapped to an HCM employee.")
+      }
+    } else {
+      const { data: employee, error: employeeError } = await supabase
+        .from("employees")
+        .select("employment_status")
+        .eq("id", role.employee_id)
+        .maybeSingle()
+      if (employeeError) {
+        return unavailable("Unable to verify your employee status with Supabase.")
+      }
+      if (!employee || employee.employment_status === "terminated") {
+        if (!isLogin && !isCallback) {
+          return forbidden("This employee account is inactive.")
+        }
+      } else {
+        accountAuthorized = true
+      }
+    }
+  }
 
-  // Validate and refresh the authentication session.
-  await supabase.auth.getUser()
+  if (isLogin) {
+    if (!user || !accountAuthorized) return response
+    const target = safeInternalPath(request.nextUrl.searchParams.get("next"))
+    const redirect = NextResponse.redirect(new URL(target, request.url))
+    response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie))
+    return redirect
+  }
+
+  if (isCallback) return response
+  if (user && !accountAuthorized && !demoMode) {
+    return forbidden("This employee account is inactive or is not mapped to HCM.")
+  }
+  if (!user && !demoMode) {
+    if (isApi) {
+      const unauthorized = NextResponse.json(
+        { error: "Authentication required." },
+        { status: 401 },
+      )
+      response.cookies.getAll().forEach((cookie) => unauthorized.cookies.set(cookie))
+      return unauthorized
+    }
+    const loginUrl = request.nextUrl.clone()
+    loginUrl.pathname = "/login"
+    loginUrl.search = ""
+    loginUrl.searchParams.set("next", `${pathname}${search}`)
+    const redirect = NextResponse.redirect(loginUrl)
+    response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie))
+    return redirect
+  }
 
   return response
 }
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|.*\\.[^/]+$).*)",
   ],
 }

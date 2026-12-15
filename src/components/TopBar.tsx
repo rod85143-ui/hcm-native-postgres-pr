@@ -18,6 +18,7 @@ import {
 import { Avatar } from "@/components/Avatar"
 import { cn } from "@/lib/cn"
 import { ESS_PROFILE_PATH } from "@/components/Sidebar"
+import LogoutButton from "@/components/LogoutButton"
 
 const mobileNavItems = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard, exact: true },
@@ -91,10 +92,10 @@ export default function TopBar({
                 ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
                 : "bg-amber-50 text-amber-700 ring-amber-200",
             )}
-            title={live ? "Connected to live staging Postgres" : "Demo data active"}
+            title={live ? "Connected to live Supabase data" : "Local demo data active"}
           >
             <Database className="h-3.5 w-3.5" aria-hidden="true" />
-            {live ? "Live Postgres" : "Demo data"}
+            {live ? "Live Supabase" : "Demo data"}
           </span>
 
           {/* Signed-in user chip (session user, or demo ESS user) */}
@@ -110,6 +111,7 @@ export default function TopBar({
               <span className="block text-[11px] text-muted">{chip.title}</span>
             </span>
           </Link>
+          {user && <LogoutButton />}
         </div>
       </div>
 

@@ -3,8 +3,7 @@ import type { Database } from "@/types/database.types"
 
 /**
  * Browser-side Supabase client (anon key, RLS applies).
- * Returns null when env vars are not configured — callers then fall back to
- * demo data (see src/lib/data.ts).
+ * Returns null when public Supabase configuration is missing.
  */
 export function createClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
