@@ -4,7 +4,6 @@ import { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import {
   CheckCircle2,
-  ChevronDown,
   Loader2,
   ShieldCheck,
   TriangleAlert,
@@ -13,46 +12,17 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/cn"
 import type { OrgIntegrityReport, LeaveBalanceWithName } from "@/lib/data"
-import type { AuditLog } from "@/types/database.types"
 
-const actionPills: Record<string, string> = {
-  INSERT: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-  UPDATE: "bg-amber-50 text-amber-700 ring-amber-200",
-  DELETE: "bg-rose-50 text-rose-700 ring-rose-200",
-}
-
-function fmtTime(iso: string): string {
-  return new Date(iso).toLocaleString("en-GB", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  })
-}
-
-/** Short human-readable field diff between the two JSONB snapshots. */
-function diffSummary(log: AuditLog): string {
-  const oldRow = (log.old_data ?? {}) as Record<string, unknown>
-  const newRow = (log.new_data ?? {}) as Record<string, unknown>
-  const keys = [...new Set([...Object.keys(oldRow), ...Object.keys(newRow)])]
-  const parts: string[] = []
-  for (const key of keys) {
-    const a = JSON.stringify(oldRow[key] ?? null)
-    const b = JSON.stringify(newRow[key] ?? null)
-    if (a !== b) parts.push(`${key}: ${oldRow[key] ?? "—"} → ${newRow[key] ?? "—"}`)
-  }
-  return parts.join(" · ") || "—"
-}
+const fieldClass =
+  "h-10 w-full rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
 
 export default function HrTasksClient({
   integrity,
-  auditLogs,
   balances,
   pendingRequests,
   live,
 }: {
   integrity: OrgIntegrityReport
-  auditLogs: AuditLog[]
   balances: LeaveBalanceWithName[]
   pendingRequests: number
   live: boolean
@@ -64,7 +34,6 @@ export default function HrTasksClient({
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [expanded, setExpanded] = useState<string | null>(null)
 
   const checks = useMemo(
     () => [
@@ -191,9 +160,8 @@ export default function HrTasksClient({
           </p>
           <p className="mt-3 flex items-center gap-2 text-sm text-foreground">
             <ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-            UPDATE / DELETE on{" "}
-            <code className="rounded bg-slate-100 px-1 font-mono text-xs">audit_logs</code>{" "}
-            revoked for all app roles — the log is append-only via triggers.
+            Activity log is the single source of truth for audited changes —
+            UPDATE / DELETE on <code className="rounded bg-slate-100 px-1 font-mono text-xs">audit_logs</code> is revoked for all app roles.
           </p>
         </div>
       </section>
@@ -217,7 +185,7 @@ export default function HrTasksClient({
                 required
                 value={balanceId}
                 onChange={(e) => setBalanceId(e.target.value)}
-                className="h-10 w-full rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                className={fieldClass}
               >
                 <option value="">Select employee / leave type…</option>
                 {balances.map((b) => (
@@ -240,7 +208,7 @@ export default function HrTasksClient({
                 value={delta}
                 onChange={(e) => setDelta(e.target.value)}
                 className={cn(
-                  "h-10 w-full rounded-lg border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100",
+                  fieldClass,
                   invalidDelta ? "border-rose-300" : "border-border",
                 )}
                 placeholder="± days"
@@ -256,7 +224,7 @@ export default function HrTasksClient({
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="Reason (optional)"
-                className="h-10 w-full rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                className={fieldClass}
               />
             </div>
             <div className="sm:col-span-2 lg:col-span-4">
@@ -282,97 +250,10 @@ export default function HrTasksClient({
           <p className="mt-3 text-sm leading-relaxed text-muted">
             Available in live mode only — sign in as an HR admin on staging.
             The write passes RLS, and the{" "}
-            <code className="rounded bg-slate-100 px-1 font-mono text-xs">log_row_changes()</code>{" "}
-            trigger snapshots the full before/after row into the audit trail
-            below.
+            <code className="rounded bg-slate-100 px-1 font-mono text-[11px]">log_row_changes()</code>{" "}
+            trigger snapshots the full before/after row into the audit trail,
+            readable in the Activity Log.
           </p>
-        )}
-      </section>
-
-      {/* Audit trail (HCM-T9) */}
-      <section
-        aria-label="Audit trail"
-        className="overflow-hidden rounded-2xl bg-surface shadow-sm ring-1 ring-border"
-      >
-        <div className="border-b border-border px-5 py-3.5">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
-            Audit trail — latest {auditLogs.length} entries
-          </h3>
-        </div>
-        {auditLogs.length === 0 ? (
-          <p className="px-5 py-10 text-center text-sm text-muted">
-            No audit entries visible (RLS: HR admin only).
-          </p>
-        ) : (
-          <ul className="divide-y divide-border">
-            {auditLogs.map((log) => {
-              const isOpen = expanded === log.id
-              return (
-                <li key={log.id}>
-                  <button
-                    type="button"
-                    onClick={() => setExpanded(isOpen ? null : log.id)}
-                    aria-expanded={isOpen}
-                    className="flex w-full items-center gap-3 px-5 py-3.5 text-left transition hover:bg-slate-50/50"
-                  >
-                    <span
-                      className={cn(
-                        "inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset",
-                        actionPills[log.action] ?? "bg-slate-100 text-slate-600 ring-slate-200",
-                      )}
-                    >
-                      {log.action}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-foreground">
-                        {log.table_name}
-                        <span className="ml-2 font-mono text-xs text-muted">
-                          {log.record_id.slice(0, 8)}…
-                        </span>
-                      </span>
-                      <span className="block truncate text-xs text-muted">
-                        {diffSummary(log)}
-                      </span>
-                    </span>
-                    <span className="hidden shrink-0 text-xs text-muted sm:block">
-                      {fmtTime(log.changed_at)}
-                    </span>
-                    <ChevronDown
-                      className={cn(
-                        "h-4 w-4 shrink-0 text-muted transition-transform",
-                        isOpen && "rotate-180",
-                      )}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  {isOpen && (
-                    <div className="grid gap-3 border-t border-border/60 bg-slate-50/50 px-5 py-4 md:grid-cols-2">
-                      <div>
-                        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-                          old_data
-                        </p>
-                        <pre className="mt-1 max-h-48 overflow-auto rounded-lg bg-white p-3 text-[11px] leading-relaxed text-slate-700 ring-1 ring-border">
-                          {JSON.stringify(log.old_data, null, 2)}
-                        </pre>
-                      </div>
-                      <div>
-                        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-                          new_data
-                        </p>
-                        <pre className="mt-1 max-h-48 overflow-auto rounded-lg bg-white p-3 text-[11px] leading-relaxed text-slate-700 ring-1 ring-border">
-                          {JSON.stringify(log.new_data, null, 2)}
-                        </pre>
-                      </div>
-                      <p className="text-xs text-muted md:col-span-2">
-                        changed_by:{" "}
-                        <span className="font-mono">{log.changed_by ?? "— (system / SQL console)"}</span>
-                      </p>
-                    </div>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
         )}
       </section>
     </div>

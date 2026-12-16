@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
 import OrgChart from "@/components/OrgChart"
-import { getOrgTree } from "@/lib/data"
+import { getDirectory, getOrgTree, getVisibilityScope } from "@/lib/data"
 
 export const metadata: Metadata = {
   title: "Org Chart · Premium BPO HCM",
@@ -8,6 +8,21 @@ export const metadata: Metadata = {
 }
 
 export default async function OrgChartPage() {
-  const roots = await getOrgTree()
-  return <OrgChart roots={roots} />
+  const [roots, scope, directory] = await Promise.all([
+    getOrgTree(),
+    getVisibilityScope(),
+    getDirectory(),
+  ])
+  return (
+    <OrgChart
+      roots={roots}
+      fullAccess={scope.fullAccess}
+      allowedIds={[...scope.allowedIds]}
+      isHrAdmin={scope.isHrAdmin}
+      employeeOptions={directory.map((p) => ({
+        id: p.id,
+        label: `${p.employee_code} · ${p.full_name} — ${p.title}`,
+      }))}
+    />
+  )
 }

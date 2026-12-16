@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Clock, Fingerprint, Search, Timer, UserX } from "lucide-react"
 import StatCard from "@/components/StatCard"
 import AttendanceApprovals from "@/components/AttendanceApprovals"
@@ -51,18 +51,31 @@ export default function AttendanceClient({
   rows: initialRows,
   approvals,
   live,
-  canDecide,
-  canDecideOwn,
-  employeeId,
+  decidableIds,
 }: {
   rows: AttendanceRow[]
   approvals: AttendanceAdjustmentRow[]
   live: boolean
-  canDecide: boolean
-  canDecideOwn: boolean
-  employeeId: string | null
+  /** Employee ids whose requests the viewer may decide (never includes self). */
+  decidableIds: string[]
 }) {
-  const [tab, setTab] = useState<Tab>(canDecide ? "approvals" : "records")
+  const [tab, setTab] = useState<Tab>("records")
+
+  // Honor sidebar deep links (#records / #approvals), including hash changes
+  // while already on this page.
+  useEffect(() => {
+    const sync = () => {
+      const h = window.location.hash.replace("#", "")
+      if (h === "approvals" || h === "records") {
+        setTab(h)
+      } else if (decidableIds.length > 0) {
+        setTab("approvals")
+      }
+    }
+    sync()
+    window.addEventListener("hashchange", sync)
+    return () => window.removeEventListener("hashchange", sync)
+  }, [decidableIds.length])
   const [query, setQuery] = useState("")
   const [status, setStatus] = useState(ALL)
   // Local copy so demo-mode approvals instantly patch the visible records.
@@ -147,7 +160,7 @@ export default function AttendanceClient({
     { id: "records", label: "Daily records", count: rows.length },
     {
       id: "approvals",
-      label: canDecide ? "Approvals inbox" : "My requests",
+      label: decidableIds.length > 0 ? "Approvals inbox" : "My requests",
       count: approvals.filter((a) => a.status === "pending").length,
     },
   ]
@@ -189,9 +202,7 @@ export default function AttendanceClient({
         <AttendanceApprovals
           approvals={approvals}
           live={live}
-          canDecide={canDecide}
-          canDecideOwn={canDecideOwn}
-          employeeId={employeeId}
+          decidableIds={decidableIds}
           onApplied={handleApplied}
         />
       ) : (

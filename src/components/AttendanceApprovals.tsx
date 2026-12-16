@@ -47,16 +47,13 @@ type View = "pending" | "history"
 export default function AttendanceApprovals({
   approvals,
   live,
-  canDecide,
-  canDecideOwn,
-  employeeId,
+  decidableIds,
   onApplied,
 }: {
   approvals: AttendanceAdjustmentRow[]
   live: boolean
-  canDecide: boolean
-  canDecideOwn: boolean
-  employeeId: string | null
+  /** Employee ids whose requests the viewer may decide (never includes self). */
+  decidableIds: string[]
   onApplied?: (employeeId: string, workDate: string, patch: { status: string; first_in: string | null; last_out: string | null; minutes_worked: number | null }) => void
 }) {
   const router = useRouter()
@@ -79,13 +76,10 @@ export default function AttendanceApprovals({
 
   const pending = useMemo(() => rows.filter((r) => r.status === "pending"), [rows])
   const decided = useMemo(() => rows.filter((r) => r.status !== "pending"), [rows])
+  const decidableSet = useMemo(() => new Set(decidableIds), [decidableIds])
 
   async function decide(row: AttendanceAdjustmentRow, decision: Decision) {
-    if (
-      !canDecide ||
-      (!canDecideOwn &&
-        (employeeId === null || row.employee_id === employeeId))
-    ) {
+    if (!decidableSet.has(row.employee_id)) {
       return
     }
     if (busy) return
@@ -406,9 +400,7 @@ export default function AttendanceApprovals({
                   </p>
                   <p className="mt-1 text-xs italic text-muted">“{r.reason}”</p>
                 </div>
-                {canDecide &&
-                (canDecideOwn ||
-                  (employeeId !== null && r.employee_id !== employeeId)) ? (
+                {decidableSet.has(r.employee_id) ? (
                   <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"

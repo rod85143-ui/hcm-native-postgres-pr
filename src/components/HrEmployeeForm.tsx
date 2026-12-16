@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { Loader2, UserPlus } from "lucide-react"
+import SearchableSelect from "@/components/SearchableSelect"
 
 type Option = { id: string; label: string }
 
@@ -22,6 +23,7 @@ export default function HrEmployeeForm({
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState("")
   const [error, setError] = useState("")
+  const [managerId, setManagerId] = useState("")
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -30,7 +32,7 @@ export default function HrEmployeeForm({
     setMessage("")
     setError("")
     const form = new FormData(formElement)
-    const payload = Object.fromEntries(form.entries())
+    const payload = { ...Object.fromEntries(form.entries()), manager_id: managerId || null }
 
     try {
       const response = await fetch("/api/employees", {
@@ -45,6 +47,7 @@ export default function HrEmployeeForm({
       }
       setMessage(result.message ?? "Employee added.")
       formElement.reset()
+      setManagerId("")
       router.refresh()
     } catch {
       setError("Network error. Please try again.")
@@ -115,12 +118,13 @@ export default function HrEmployeeForm({
         </label>
         <label className="space-y-1.5 text-xs font-medium text-slate-600 sm:col-span-2">
           Manager
-          <select name="manager_id" defaultValue="" className={fieldClass}>
-            <option value="">No manager</option>
-            {managers.map((option) => (
-              <option key={option.id} value={option.id}>{option.label}</option>
-            ))}
-          </select>
+          <SearchableSelect
+            options={managers}
+            value={managerId}
+            onChange={setManagerId}
+            placeholder="Search manager by name, code, or title"
+            emptyLabel="No manager"
+          />
         </label>
       </div>
 

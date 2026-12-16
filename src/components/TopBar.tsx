@@ -2,6 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
+import React, { useMemo } from "react"
 import {
   CalendarCheck,
   CalendarDays,
@@ -20,7 +21,15 @@ import { cn } from "@/lib/cn"
 import { ESS_PROFILE_PATH } from "@/components/Sidebar"
 import LogoutButton from "@/components/LogoutButton"
 
-const mobileNavItems = [
+type MobileNavItem = {
+  href: string
+  label: string
+  icon: React.ElementType
+  exact?: boolean
+  hrOnly?: boolean
+}
+
+const mobileNavItems: MobileNavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard, exact: true },
   { href: "/directory", label: "Directory", icon: Users, exact: false },
   { href: "/org-chart", label: "Org Chart", icon: Network, exact: false },
@@ -53,16 +62,17 @@ export interface SessionUserChip {
   profilePath: string
 }
 
-export default function TopBar({
+function TopBarContent({
+  pathname,
   dataMode,
   user,
-  isHrAdmin = false,
+  isHrAdmin,
 }: {
+  pathname: string
   dataMode: "supabase" | "demo"
   user?: SessionUserChip | null
-  isHrAdmin?: boolean
+  isHrAdmin: boolean
 }) {
-  const pathname = usePathname()
   const live = dataMode === "supabase"
   const chip: SessionUserChip =
     user ?? {
@@ -70,6 +80,11 @@ export default function TopBar({
       title: "Data & Analytics Engineer",
       profilePath: ESS_PROFILE_PATH,
     }
+
+  const visibleMobileItems = useMemo(
+    () => mobileNavItems.filter((item) => !item.hrOnly || isHrAdmin),
+    [isHrAdmin],
+  )
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-white/80 backdrop-blur">
@@ -120,7 +135,7 @@ export default function TopBar({
         aria-label="Primary mobile"
         className="flex gap-1 overflow-x-auto border-t border-border px-2 py-2 lg:hidden"
       >
-        {mobileNavItems.filter((item) => !item.hrOnly || isHrAdmin).map((item) => {
+        {visibleMobileItems.map((item: MobileNavItem) => {
           const isActive = item.exact
             ? pathname === item.href
             : pathname === item.href || pathname.startsWith(`${item.href}/`)
@@ -144,5 +159,27 @@ export default function TopBar({
         })}
       </nav>
     </header>
+  )
+}
+
+const TopBarContentMemo = React.memo(TopBarContent)
+
+export default function TopBar({
+  dataMode,
+  user,
+  isHrAdmin = false,
+}: {
+  dataMode: "supabase" | "demo"
+  user?: SessionUserChip | null
+  isHrAdmin?: boolean
+}) {
+  const pathname = usePathname()
+  return (
+    <TopBarContentMemo
+      pathname={pathname}
+      dataMode={dataMode}
+      user={user}
+      isHrAdmin={isHrAdmin}
+    />
   )
 }

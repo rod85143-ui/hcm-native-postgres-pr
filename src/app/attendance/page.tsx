@@ -1,7 +1,7 @@
 import type { Metadata } from "next"
 import Alert from "@/components/Alert"
 import AttendanceClient from "@/components/AttendanceClient"
-import { getAttendance, getAttendanceApprovals } from "@/lib/data"
+import { getAttendance, getAttendanceApprovals, getVisibilityScope } from "@/lib/data"
 import { getSessionEmployee } from "@/lib/session-employee"
 import { isLocalDemoMode } from "@/lib/app-config"
 
@@ -10,10 +10,11 @@ export const metadata: Metadata = {
 }
 
 export default async function AttendancePage() {
-  const [rows, approvals, session] = await Promise.all([
+  const [rows, approvals, session, scope] = await Promise.all([
     getAttendance(),
     getAttendanceApprovals(),
     getSessionEmployee(),
+    getVisibilityScope(),
   ])
   if (session.error && !isLocalDemoMode()) {
     return (
@@ -37,12 +38,6 @@ export default async function AttendancePage() {
     )
   }
   const live = approvals.dataMode === "supabase"
-  const canDecide =
-    session.role === "manager" ||
-    session.role === "hr_admin" ||
-    session.role === "super_admin"
-  const canDecideOwn =
-    session.role === "hr_admin" || session.role === "super_admin"
 
   return (
     <div className="space-y-6">
@@ -76,9 +71,7 @@ export default async function AttendancePage() {
         rows={rows}
         approvals={approvals.rows}
         live={live}
-        canDecide={canDecide}
-        canDecideOwn={canDecideOwn}
-        employeeId={session.employeeId}
+        decidableIds={[...scope.decidableIds]}
       />
     </div>
   )

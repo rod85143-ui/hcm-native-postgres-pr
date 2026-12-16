@@ -11,7 +11,7 @@
 -- =============================================================================
 
 -- ---------------------------------------------------------------------------
--- 1) attendance_daily — two recent work weeks (Mon 2026-11-30 .. Fri 2026-12-11)
+-- 1) attendance_daily — ~2 months of work days (Mon 2026-10-26 .. Fri 2026-12-18)
 --    Deterministic pseudo-random pattern from hashtext(employee_code || date):
 --    ~70% present, ~12% late, ~7% remote, ~7% absent; staff marked on_leave
 --    in `employees` get on_leave attendance rows.
@@ -38,7 +38,7 @@ select
   end,
   a.status
 from public.employees e
-cross join generate_series('2026-11-30'::date, '2026-12-11'::date, interval '1 day') d
+cross join generate_series('2026-10-26'::date, '2026-12-18'::date, interval '1 day') d
 cross join lateral (
   select
     abs(hashtext(e.employee_code || d::text)) as seed,

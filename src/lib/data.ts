@@ -8,7 +8,6 @@
 import {
   demoAttendance,
   demoAttendanceAdjustments,
-  demoAuditLogs,
   demoDepartments,
   demoDirectoryProfiles,
   demoDocuments,
@@ -20,10 +19,11 @@ import {
   demoLocations,
 } from "@/lib/demo-data"
 import { getLiveSupabaseClient, getServerUser } from "@/lib/supabase/server"
+import { isLocalDemoMode } from "@/lib/app-config"
+import { getSessionEmployee } from "@/lib/session-employee"
 import type {
   AttendanceDaily,
   AttendanceAdjustment,
-  AuditLog,
   Department,
   DirectoryProfile as DirectoryProfileRow,
   Employee,
@@ -93,6 +93,8 @@ export interface EmployeeDetail {
     DirectoryProfile,
     "id" | "full_name" | "title" | "avatar_url"
   > | null
+  /** False when the viewer may see the manager's name/title only (no profile link). */
+  managerCanView: boolean
   reports: DirectoryProfile[]
   leaveBalances: (LeaveBalance & { leave_type_name: string })[]
   leaveRequests: (LeaveRequest & { leave_type_name: string })[]
@@ -119,7 +121,6 @@ export interface OrgIntegrityReport {
 }
 
 export interface HrTasksData {
-  auditLogs: AuditLog[]
   integrity: OrgIntegrityReport
   pendingRequests: number
   dataMode: "supabase" | "demo"
@@ -184,6 +185,117 @@ function buildOrgTree(profiles: DirectoryProfile[]): OrgNode[] {
       .map(toNode),
   })
   return profiles.filter((p) => !p.manager_id || !byId.has(p.manager_id)).map(toNode)
+}
+
+/* ------------------------------------------------------------------ */
+/* Visibility scope: who may see/decide whom (Tasks 2, 3, 5, 8).       */
+/* Mirrors SQL: is_reporting_line (subtree), can_decide_for (decisions),*/
+/* is_org_full_access (head/chief titles).                             */
+/* ------------------------------------------------------------------ */
+
+export interface VisibilityScope {
+  viewerId: string | null
+  viewerRole: string | null
+  isHrAdmin: boolean
+  /** HR/super admin, or Department Head / Chief by title: org-wide visibility. */
+  fullAccess: boolean
+  /** Self + all descendants (every directory id when fullAccess). */
+  allowedIds: Set<string>
+  /** Employees whose leave/attendance requests the viewer may decide. */
+  decidableIds: Set<string>
+}
+
+const FULL_ACCESS_TITLE = /\b(head|chief)\b/i
+
+function descendantsOf(rootId: string, profiles: DirectoryProfile[]): Set<string> {
+  const children = new Map<string, string[]>()
+  for (const p of profiles) {
+    if (p.manager_id) {
+      const list = children.get(p.manager_id) ?? []
+      list.push(p.id)
+      children.set(p.manager_id, list)
+    }
+  }
+  const out = new Set<string>()
+  const stack = [rootId]
+  while (stack.length > 0) {
+    const current = stack.pop() as string
+    for (const child of children.get(current) ?? []) {
+      if (!out.has(child)) {
+        out.add(child)
+        stack.push(child)
+      }
+    }
+  }
+  return out
+}
+
+export async function getVisibilityScope(): Promise<VisibilityScope> {
+  const profiles = await getDirectory()
+  const allIds = profiles.map((p) => p.id)
+  const empty: VisibilityScope = {
+    viewerId: null,
+    viewerRole: null,
+    isHrAdmin: false,
+    fullAccess: false,
+    allowedIds: new Set(),
+    decidableIds: new Set(),
+  }
+
+  if (isLocalDemoMode()) {
+    const viewer =
+      profiles.find(
+        (p) => p.work_email === "noor.shah@premiumbposolutions.com",
+      ) ?? null
+    if (!viewer) return empty
+    const descendants = descendantsOf(viewer.id, profiles)
+    return {
+      viewerId: viewer.id,
+      viewerRole: "manager",
+      isHrAdmin: false,
+      fullAccess: false,
+      allowedIds: new Set([viewer.id, ...descendants]),
+      decidableIds: descendants,
+    }
+  }
+
+  const session = await getSessionEmployee()
+  const viewerId = session.employeeId
+  const viewerRole = session.role
+  const isHrAdmin = viewerRole === "hr_admin" || viewerRole === "super_admin"
+  if (!viewerId) return { ...empty, viewerRole, isHrAdmin }
+
+  const viewerRow = profiles.find((p) => p.id === viewerId) ?? null
+  const fullAccess =
+    isHrAdmin ||
+    (viewerRow ? FULL_ACCESS_TITLE.test(viewerRow.title ?? "") : false)
+  const descendants = descendantsOf(viewerId, profiles)
+  const allowedIds = fullAccess
+    ? new Set(allIds)
+    : new Set([viewerId, ...descendants])
+
+  const decidableIds = new Set<string>()
+  for (const id of descendants) {
+    if (id !== viewerId) decidableIds.add(id)
+  }
+  if (isHrAdmin && session.supabase) {
+    // HR may decide non-HR requesters; HR/super-admin requesters are decided
+    // by their reporting head (chain), handled by `descendants` above.
+    const { data: roleRows } = await session.supabase
+      .from("user_roles")
+      .select("employee_id, role")
+    const privileged = new Set(
+      (roleRows ?? [])
+        .filter((r) => r.role === "hr_admin" || r.role === "super_admin")
+        .map((r) => r.employee_id)
+        .filter((id): id is string => Boolean(id)),
+    )
+    for (const p of profiles) {
+      if (p.id !== viewerId && !privileged.has(p.id)) decidableIds.add(p.id)
+    }
+  }
+
+  return { viewerId, viewerRole, isHrAdmin, fullAccess, allowedIds, decidableIds }
 }
 
 /* ------------------------------------------------------------------ */
@@ -260,6 +372,9 @@ export async function getEmployeeDetail(
       ? directory.find((d) => d.id === employee.manager_id) ?? null
       : null
     const reports = directory.filter((d) => d.manager_id === employeeId)
+    const scope = await getVisibilityScope()
+    const managerCanView =
+      scope.fullAccess || (manager ? scope.allowedIds.has(manager.id) : false)
 
     const lt = new Map((leaveTypesResult.data ?? []).map((t) => [t.id, t]))
 
@@ -275,6 +390,7 @@ export async function getEmployeeDetail(
             avatar_url: manager.avatar_url,
           }
         : null,
+      managerCanView,
       reports,
       leaveBalances: (balancesResult.data ?? []).map((b) => ({
         ...b,
@@ -296,6 +412,9 @@ export async function getEmployeeDetail(
   const manager = employee.manager_id
     ? directory.find((d) => d.id === employee.manager_id) ?? null
     : null
+  const scope = await getVisibilityScope()
+  const managerCanView =
+    scope.fullAccess || (manager ? scope.allowedIds.has(manager.id) : false)
   return {
     employee,
     department:
@@ -308,7 +427,8 @@ export async function getEmployeeDetail(
           title: manager.title,
           avatar_url: manager.avatar_url,
         }
-      : null,
+        : null,
+    managerCanView,
     reports: directory.filter((d) => d.manager_id === employeeId),
     leaveBalances: demoLeaveBalances
       .filter((b) => b.employee_id === employeeId)
@@ -345,7 +465,11 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     ])
     throwQueryError(directoryResult.error, "directory_profiles")
     throwQueryError(pendingResult.error, "leave_requests pending count")
-    const profiles = directoryResult.data ?? []
+    const scope = await getVisibilityScope()
+    const allProfiles = directoryResult.data ?? []
+    const profiles = scope.fullAccess
+      ? allProfiles
+      : allProfiles.filter((p) => p.id != null && scope.allowedIds.has(p.id))
     return {
       totalEmployees: profiles.length,
       activeEmployees: profiles.filter((p) => p.employment_status === "active").length,
@@ -356,15 +480,19 @@ export async function getDashboardStats(): Promise<DashboardStats> {
       dataMode: "supabase",
     }
   }
+  const scope = await getVisibilityScope()
+  const visibleDemo = scope.fullAccess
+    ? demoDirectory
+    : demoDirectory.filter((p) => scope.allowedIds.has(p.id))
   return {
-    totalEmployees: demoDirectory.length,
-    activeEmployees: demoDirectory.filter(
+    totalEmployees: visibleDemo.length,
+    activeEmployees: visibleDemo.filter(
       (p) => p.employment_status === "active",
     ).length,
-    onLeaveEmployees: demoDirectory.filter(
+    onLeaveEmployees: visibleDemo.filter(
       (p) => p.employment_status === "on_leave",
     ).length,
-    departments: new Set(demoDirectory.map((p) => p.department_id)).size,
+    departments: new Set(visibleDemo.map((p) => p.department_id)).size,
     locations: demoLocations.length,
     pendingLeaveRequests: demoLeaveRequests.filter((r) => r.status === "pending").length,
     dataMode: "demo",
@@ -530,22 +658,15 @@ function computeIntegrity(profiles: DirectoryProfile[]): OrgIntegrityReport {
 export async function getHrTasks(): Promise<HrTasksData> {
   const supabase = await getLiveSupabaseClient()
   if (supabase) {
-    const [logs, directory, pending] = await Promise.all([
-      supabase
-        .from("audit_logs")
-        .select("*")
-        .order("changed_at", { ascending: false })
-        .limit(50),
+    const [directory, pending] = await Promise.all([
       directoryMap(supabase),
       supabase
         .from("leave_requests")
         .select("id", { count: "exact", head: true })
         .eq("status", "pending"),
     ])
-    throwQueryError(logs.error, "audit_logs")
     throwQueryError(pending.error, "leave_requests pending count")
     return {
-      auditLogs: logs.data ?? [],
       integrity: computeIntegrity([...directory.values()]),
       pendingRequests: pending.count ?? 0,
       dataMode: "supabase",
@@ -553,7 +674,6 @@ export async function getHrTasks(): Promise<HrTasksData> {
   }
   const integrity = computeIntegrity(demoDirectory)
   return {
-    auditLogs: demoAuditLogs,
     integrity,
     pendingRequests: demoLeaveRequests.filter((r) => r.status === "pending").length,
     dataMode: "demo",
@@ -638,6 +758,11 @@ export interface DashboardData {
   pendingAttendance: AttendanceAdjustmentRow[]
   upcomingHolidays: Holiday[]
   recentEvents: DashboardEvent[]
+  /** Employee ids whose leave/attendance requests the viewer may decide (Task 8). */
+  decidableIds: string[]
+  /** Org-wide visibility (HR admin/super admin or Head/Chief title). */
+  fullAccess: boolean
+  viewerId: string | null
 }
 
 /** Attended = present / remote / late (planned on_leave excluded from base). */
@@ -674,6 +799,7 @@ function fmtEventDate(iso: string): string {
 export async function getDashboardData(): Promise<DashboardData> {
   const supabase = await getLiveSupabaseClient()
   if (supabase) {
+    const scope = await getVisibilityScope()
     const [stats, directory, attendance, adjustments, requests, holidays, hires, sessionUser] = await Promise.all([
       getDashboardStats(),
       directoryMap(supabase),
@@ -690,6 +816,9 @@ export async function getDashboardData(): Promise<DashboardData> {
     ])
 
     const profiles = [...directory.values()]
+    const scopedProfiles = scope.fullAccess
+      ? profiles
+      : profiles.filter((p) => scope.allowedIds.has(p.id))
     throwQueryError(attendance.error, "attendance_daily")
     throwQueryError(holidays.error, "holidays")
     throwQueryError(hires.error, "employees")
@@ -706,9 +835,9 @@ export async function getDashboardData(): Promise<DashboardData> {
       trend.length > 0 ? trend[trend.length - 1].rate : 0
     const prevRate = trend.length > 1 ? trend[trend.length - 2].rate : attendanceRate
 
-    // Department mix
+    // Department mix (scoped to the viewer's visible subtree)
     const deptCounts = new Map<string, number>()
-    for (const p of profiles) {
+    for (const p of scopedProfiles) {
       const key = p.department ?? "Unassigned"
       deptCounts.set(key, (deptCounts.get(key) ?? 0) + 1)
     }
@@ -782,11 +911,18 @@ export async function getDashboardData(): Promise<DashboardData> {
         .filter((h) => h.holiday_date >= today)
         .slice(0, 4),
       recentEvents: events,
+      decidableIds: [...scope.decidableIds],
+      fullAccess: scope.fullAccess,
+      viewerId: scope.viewerId,
     }
   }
 
   // Demo mode — same derivations over the bundled fixture.
   const profiles = demoDirectory
+  const scope = await getVisibilityScope()
+  const scopedProfiles = scope.fullAccess
+    ? profiles
+    : profiles.filter((p) => scope.allowedIds.has(p.id))
   const byId = new Map(profiles.map((profile) => [profile.id, profile]))
   const nameOf = (id: string) => byId.get(id)?.full_name ?? "Unknown employee"
   const typeOf = (id: string) =>
@@ -811,7 +947,7 @@ export async function getDashboardData(): Promise<DashboardData> {
   const prevRate = trend.length > 1 ? trend[trend.length - 2].rate : attendanceRate
 
   const deptCounts = new Map<string, number>()
-  for (const p of profiles) {
+  for (const p of scopedProfiles) {
     const key = p.department ?? "Unassigned"
     deptCounts.set(key, (deptCounts.get(key) ?? 0) + 1)
   }
@@ -862,11 +998,11 @@ export async function getDashboardData(): Promise<DashboardData> {
 
   return {
     stats: {
-      totalEmployees: profiles.length,
-      activeEmployees: profiles.filter((p) => p.employment_status === "active").length,
-      onLeaveEmployees: profiles.filter((p) => p.employment_status === "on_leave").length,
-      departments: new Set(profiles.map((p) => p.department_id)).size,
-      locations: new Set(profiles.map((p) => p.location)).size,
+      totalEmployees: scopedProfiles.length,
+      activeEmployees: scopedProfiles.filter((p) => p.employment_status === "active").length,
+      onLeaveEmployees: scopedProfiles.filter((p) => p.employment_status === "on_leave").length,
+      departments: new Set(scopedProfiles.map((p) => p.department_id)).size,
+      locations: new Set(scopedProfiles.map((p) => p.location)).size,
       pendingLeaveRequests: demoLeaveRequests.filter((r) => r.status === "pending").length,
       dataMode: "demo",
     },
@@ -896,5 +1032,8 @@ export async function getDashboardData(): Promise<DashboardData> {
       .filter((h) => h.holiday_date >= "2026-12-12")
       .slice(0, 4),
     recentEvents: events,
+    decidableIds: [...scope.decidableIds],
+    fullAccess: scope.fullAccess,
+    viewerId: scope.viewerId,
   }
 }

@@ -31,8 +31,8 @@ export default async function HrTasksPage() {
       <div>
         <h2 className="text-lg font-semibold text-foreground">HR tasks</h2>
         <p className="mt-1 text-sm text-muted">
-          HR admin console — hierarchy integrity (HCM-T8), immutable audit
-          trail (HCM-T9), and balance adjustments that write audited diffs.
+          HR admin console — hierarchy integrity (HCM-T8) and balance
+          adjustments that write audited diffs (visible in the Activity Log).
         </p>
       </div>
 
@@ -46,18 +46,10 @@ export default async function HrTasksPage() {
             with your <code className="rounded bg-amber-100 px-1 font-mono text-[11px]">auth.uid()</code>.
           </p>
         </Alert>
-      ) : tasks.auditLogs.length === 0 ? (
-        <Alert tone="sky" title="Audit trail not visible">
-          <p>
-            The audit log is restricted to HR admins (RLS). Sign in with an HR
-            admin account to read <code className="rounded bg-sky-100 px-1 font-mono text-[11px]">audit_logs</code>.
-          </p>
-        </Alert>
       ) : null}
 
       <HrTasksClient
         integrity={tasks.integrity}
-        auditLogs={tasks.auditLogs}
         balances={leave.balances}
         pendingRequests={tasks.pendingRequests}
         live={tasks.dataMode === "supabase"}

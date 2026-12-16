@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Loader2, UserRoundX } from "lucide-react"
+import SearchableSelect from "@/components/SearchableSelect"
 
 export type ManagedEmployeeOption = {
   id: string
@@ -105,23 +106,19 @@ export default function EmployeeTerminationForm({
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="space-y-1.5 text-xs font-medium text-slate-600">
             Employee <span className="text-rose-600">*</span>
-            <select
-              required
+            <SearchableSelect
+              options={employees.map((employee) => ({
+                id: employee.id,
+                label: `${employee.employee_code} · ${employee.first_name} ${employee.last_name} — ${employee.title}`,
+              }))}
               value={employeeId}
-              onChange={(event) => {
-                setEmployeeId(event.target.value)
+              onChange={(id) => {
+                setEmployeeId(id)
                 setReplacementManagerId("")
                 setError("")
               }}
-              className={fieldClass}
-            >
-              <option value="">Select an employee</option>
-              {employees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {employee.employee_code} · {employee.first_name} {employee.last_name} — {employee.title}
-                </option>
-              ))}
-            </select>
+              placeholder="Search employee by name, code, or title"
+            />
           </label>
           <label className="space-y-1.5 text-xs font-medium text-slate-600">
             Effective date <span className="text-rose-600">*</span>
@@ -139,19 +136,16 @@ export default function EmployeeTerminationForm({
             <label className="space-y-1.5 text-xs font-medium text-slate-600 sm:col-span-2">
               Replacement manager for {directReports.length} direct report{directReports.length === 1 ? "" : "s"}
               <span className="text-rose-600"> *</span>
-              <select
-                required
+              <SearchableSelect
+                options={replacementManagers.map((employee) => ({
+                  id: employee.id,
+                  label: `${employee.employee_code} · ${employee.first_name} ${employee.last_name} — ${employee.title}`,
+                }))}
                 value={replacementManagerId}
-                onChange={(event) => setReplacementManagerId(event.target.value)}
-                className={fieldClass}
-              >
-                <option value="">Select an active manager</option>
-                {replacementManagers.map((employee) => (
-                  <option key={employee.id} value={employee.id}>
-                    {employee.employee_code} · {employee.first_name} {employee.last_name} — {employee.title}
-                  </option>
-                ))}
-              </select>
+                onChange={setReplacementManagerId}
+                placeholder="Search replacement manager"
+                disabled={replacementManagers.length === 0}
+              />
               {replacementManagers.length === 0 && (
                 <span className="block text-xs font-normal text-rose-700">
                   No eligible replacement is available. Add or activate a manager first.
