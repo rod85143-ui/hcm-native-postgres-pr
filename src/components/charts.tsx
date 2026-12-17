@@ -522,6 +522,7 @@ const STATUS_LABELS: Record<string, string> = {
   on_leave: "On leave",
 }
 
+
 export function StatusDonutChart({
   data,
   centerLabel,
@@ -532,9 +533,14 @@ export function StatusDonutChart({
   centerValue?: string | number
 }) {
   const [hover, setHover] = useState<number | null>(null)
-  const total = data.reduce((s, d) => s + d.value, 0)
 
-  if (data.length === 0 || total === 0) {
+  const validData = data.filter(
+    (d) => Number.isFinite(d.value) && d.value > 0
+  )
+
+  const total = validData.reduce((sum, d) => sum + d.value, 0)
+
+  if (total === 0) {
     return (
       <p className="py-10 text-center text-sm text-muted">
         No attendance records to chart yet.
@@ -542,20 +548,51 @@ export function StatusDonutChart({
     )
   }
 
-  const R = 15.9155 // r=25 → circumference 100
-  let offset = 25
-  const segments = data.map((d) => {
-    const pct = (d.value / total) * 100
-    const seg = { ...d, pct, offset }
-    offset = (offset + pct) % 100
-    return seg
+  const R = 15.9155
+  const CIRCUMFERENCE = 100
+  const GAP = 0.8
+
+  let cumulative = 0
+
+  const segments = validData.map((d) => {
+    const percentage = (d.value / total) * 100
+
+    const segment = {
+      ...d,
+      pct: percentage,
+      offset: -cumulative,
+      dashLength: Math.max(0, percentage - GAP),
+    }
+
+    cumulative += percentage
+
+    return segment
   })
 
   return (
     <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-center sm:gap-6">
+
+      {/* Donut Chart */}
       <div className="relative h-44 w-44 shrink-0">
-        <svg viewBox="0 0 42 42" className="h-full w-full" role="img" aria-label="Attendance status mix donut chart">
-          <circle cx="21" cy="21" r={R} fill="none" stroke="#f1f5f9" strokeWidth="5.5" />
+        <svg
+          viewBox="0 0 42 42"
+          className="h-full w-full"
+          role="img"
+          aria-label={`Attendance status distribution: ${segments
+            .map((s) => `${s.label}: ${s.value}`)
+            .join(", ")}`}
+        >
+          {/* Background ring */}
+          <circle
+            cx="21"
+            cy="21"
+            r={R}
+            fill="none"
+            stroke="#f1f5f9"
+            strokeWidth="5.5"
+          />
+
+          {/* Status segments */}
           {segments.map((s, i) => (
             <circle
               key={s.label}
@@ -564,24 +601,32 @@ export function StatusDonutChart({
               r={R}
               fill="none"
               stroke={s.color}
-              strokeDasharray={`${s.pct} ${100 - s.pct}`}
+              strokeDasharray={`${s.dashLength} ${
+                CIRCUMFERENCE - s.dashLength
+              }`}
               strokeDashoffset={s.offset}
-              strokeWidth={hover === i ? 7 : 5.5}
+              strokeWidth={hover === i ? 6.5 : 5.5}
               strokeLinecap="butt"
               className="transition-all duration-200"
+              transform="rotate(-90 21 21)"
               onMouseEnter={() => setHover(i)}
               onMouseLeave={() => setHover(null)}
             />
           ))}
         </svg>
+
+        {/* Center information */}
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-          {hover != null ? (
+
+          {hover !== null ? (
             <>
               <span className="text-2xl font-semibold tabular-nums text-foreground">
                 {Math.round(segments[hover].pct)}%
               </span>
+
               <span className="text-[11px] text-muted">
-                {STATUS_LABELS[segments[hover].label] ?? segments[hover].label}
+                {STATUS_LABELS[segments[hover].label] ??
+                  segments[hover].label}
               </span>
             </>
           ) : (
@@ -589,12 +634,17 @@ export function StatusDonutChart({
               <span className="text-2xl font-semibold tabular-nums text-foreground">
                 {centerValue ?? total}
               </span>
-              <span className="text-[11px] text-muted">{centerLabel ?? "records"}</span>
+
+              <span className="text-[11px] text-muted">
+                {centerLabel ?? "records"}
+              </span>
             </>
           )}
+
         </div>
       </div>
 
+      {/* Status Legend */}
       <ul className="w-full min-w-0 space-y-2">
         {segments.map((s, i) => (
           <li key={s.label}>
@@ -602,12 +652,17 @@ export function StatusDonutChart({
               type="button"
               className={cn(
                 "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition",
-                hover === i ? "bg-slate-50" : "hover:bg-slate-50",
+                hover === i
+                  ? "bg-slate-50"
+                  : "hover:bg-slate-50"
               )}
               onMouseEnter={() => setHover(i)}
               onMouseLeave={() => setHover(null)}
               onFocus={() => setHover(i)}
               onBlur={() => setHover(null)}
+              aria-label={`${s.label}: ${s.value}, ${Math.round(
+                s.pct
+              )}%`}
             >
               <span className="flex min-w-0 items-center gap-2">
                 <span
@@ -615,12 +670,15 @@ export function StatusDonutChart({
                   style={{ backgroundColor: s.color }}
                   aria-hidden="true"
                 />
+
                 <span className="truncate text-sm text-slate-600">
                   {STATUS_LABELS[s.label] ?? s.label}
                 </span>
               </span>
+
               <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
                 {s.value}
+
                 <span className="ml-1.5 text-xs font-normal text-muted">
                   {Math.round(s.pct)}%
                 </span>
@@ -629,6 +687,7 @@ export function StatusDonutChart({
           </li>
         ))}
       </ul>
+
     </div>
   )
 }

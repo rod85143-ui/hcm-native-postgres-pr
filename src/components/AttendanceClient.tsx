@@ -78,28 +78,81 @@ export default function AttendanceClient({
   }, [decidableIds.length])
   const [query, setQuery] = useState("")
   const [status, setStatus] = useState(ALL)
+  const [timeRange, setTimeRange] = useState<
+    "day" | "week" | "month" | "date" | "range" | "all"
+  >("all")
+  const [selectedDate, setSelectedDate] = useState<string>("")
+  const [rangeStart, setRangeStart] = useState<string>("")
+  const [rangeEnd, setRangeEnd] = useState<string>("")
   // Local copy so demo-mode approvals instantly patch the visible records.
   const [rows, setRows] = useState(initialRows)
 
-  const stats = useMemo(() => {
-    const worked = rows.filter((r) => ["present", "remote", "late"].includes(r.status ?? ""))
-    const totalMinutes = worked.reduce((sum, r) => sum + (r.minutes_worked ?? 0), 0)
-    return {
-      records: rows.length,
-      avgHours: worked.length ? totalMinutes / worked.length / 60 : 0,
-      late: rows.filter((r) => r.status === "late").length,
-      absent: rows.filter((r) => r.status === "absent").length,
+  const today = useMemo(
+    () => {
+      const d = new Date()
+      d.setHours(0, 0, 0, 0)
+      return d
+    },
+    [],
+  )
+
+  const timeFilteredRows = useMemo(() => {
+    if (timeRange === "all") return rows
+    const cutoff = new Date(today)
+    if (timeRange === "day") {
+      return rows.filter((r) => r.work_date === today.toISOString().slice(0, 10))
     }
-  }, [rows])
+    if (timeRange === "week") {
+      cutoff.setDate(today.getDate() - 6)
+      const cutoffStr = cutoff.toISOString().slice(0, 10)
+      return rows.filter((r) => r.work_date >= cutoffStr)
+    }
+    if (timeRange === "month") {
+      // calendar month: 1st of current month through today
+      const monthStart = new Date(today.getFullYear(), today.getMonth(), 1)
+      const cutoffStr = monthStart.toISOString().slice(0, 10)
+      return rows.filter((r) => r.work_date >= cutoffStr)
+    }
+    if (timeRange === "date" && selectedDate) {
+      return rows.filter((r) => r.work_date === selectedDate)
+    }
+    if (timeRange === "range" && rangeStart && rangeEnd) {
+      return rows.filter(
+        (r) => r.work_date >= rangeStart && r.work_date <= rangeEnd,
+      )
+    }
+    return rows
+  }, [rows, timeRange, selectedDate, rangeStart, rangeEnd, today])
+
+  const stats = useMemo(() => {
+    const worked = timeFilteredRows.filter((r) =>
+      ["present", "remote", "late"].includes(r.status ?? ""),
+    )
+    const totalMinutes = worked.reduce(
+      (sum, r) => sum + (r.minutes_worked ?? 0),
+      0,
+    )
+    return {
+      records: timeFilteredRows.length,
+      avgHours: worked.length ? totalMinutes / worked.length / 60 : 0,
+      late: timeFilteredRows.filter((r) => r.status === "late").length,
+      absent: timeFilteredRows.filter((r) => r.status === "absent").length,
+    }
+  }, [timeFilteredRows])
 
   const statuses = useMemo(
-    () => [...new Set(rows.map((r) => r.status).filter(Boolean) as string[])].sort(),
-    [rows],
+    () =>
+      [
+        ...new Set(
+          timeFilteredRows.map((r) => r.status).filter(Boolean) as string[],
+        ),
+      ].sort(),
+    [timeFilteredRows],
   )
 
   const trend = useMemo(() => {
     const byDate = new Map<string, { attended: number; base: number }>()
-    for (const r of rows) {
+    for (const r of timeFilteredRows) {
       const s = r.status ?? "unknown"
       const b = byDate.get(r.work_date) ?? { attended: 0, base: 0 }
       if (s !== "on_leave") {
@@ -115,11 +168,11 @@ export default function AttendanceClient({
         date,
         rate: base > 0 ? Math.round((attended / base) * 1000) / 10 : 0,
       }))
-  }, [rows])
+  }, [timeFilteredRows])
 
   const statusMix = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const r of rows) {
+    for (const r of timeFilteredRows) {
       const s = r.status ?? "unknown"
       counts.set(s, (counts.get(s) ?? 0) + 1)
     }
@@ -127,11 +180,11 @@ export default function AttendanceClient({
       .filter(([s]) => statusColors[s])
       .sort((a, b) => b[1] - a[1])
       .map(([label, value]) => ({ label, value, color: statusColors[label] }))
-  }, [rows])
+  }, [timeFilteredRows])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return rows.filter((r) => {
+    return timeFilteredRows.filter((r) => {
       if (q) {
         const haystack = `${r.employee_name} ${r.department ?? ""}`.toLowerCase()
         if (!haystack.includes(q)) return false
@@ -139,7 +192,7 @@ export default function AttendanceClient({
       if (status !== ALL && r.status !== status) return false
       return true
     })
-  }, [rows, query, status])
+  }, [timeFilteredRows, query, status])
 
   /** Patch a record when a demo-mode regularisation is approved. */
   const handleApplied = (
@@ -157,7 +210,7 @@ export default function AttendanceClient({
   }
 
   const tabs: { id: Tab; label: string; count: number }[] = [
-    { id: "records", label: "Daily records", count: rows.length },
+    { id: "records", label: "Daily records", count: timeFilteredRows.length },
     {
       id: "approvals",
       label: decidableIds.length > 0 ? "Approvals inbox" : "My requests",
@@ -282,6 +335,57 @@ export default function AttendanceClient({
                   ))}
                 </select>
               </div>
+              <div>
+                <label htmlFor="attendance-time-range" className="sr-only">
+                  Filter by time range
+                </label>
+                <select
+                  id="attendance-time-range"
+                  value={timeRange}
+                  onChange={(e) => setTimeRange(e.target.value as "day" | "week" | "month" | "date" | "range" | "all")}
+                  className="h-10 w-full rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                >
+                  <option value="all">All time</option>
+                  <option value="month">This month</option>
+                  <option value="week">This week</option>
+                  <option value="day">Today</option>
+                  <option value="date">Selected date</option>
+                  <option value="range">Selected date range</option>
+                </select>
+              </div>
+              {timeRange === "date" && (
+                <div>
+                  <label htmlFor="attendance-selected-date" className="sr-only">
+                    Filter by date
+                  </label>
+                  <input
+                    id="attendance-selected-date"
+                    type="date"
+                    value={selectedDate}
+                    onChange={(e) => setSelectedDate(e.target.value)}
+                    className="h-10 w-full rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                  />
+                </div>
+              )}
+              {timeRange === "range" && (
+                <div className="flex gap-2">
+                  <input
+                    id="attendance-range-start"
+                    type="date"
+                    value={rangeStart}
+                    onChange={(e) => setRangeStart(e.target.value)}
+                    className="h-10 rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                  />
+                  <span className="self-center text-xs text-muted text-nowrap">to</span>
+                  <input
+                    id="attendance-range-end"
+                    type="date"
+                    value={rangeEnd}
+                    onChange={(e) => setRangeEnd(e.target.value)}
+                    className="h-10 rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                  />
+                </div>
+              )}
             </div>
           </section>
 

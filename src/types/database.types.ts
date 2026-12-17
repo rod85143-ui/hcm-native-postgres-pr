@@ -719,6 +719,34 @@ export type Database = {
           },
         ]
       }
+      leave_settings: {
+        Row: {
+          created_at: string
+          description: string | null
+          id: string
+          key: string
+          updated_at: string
+          value: Json
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          description?: string | null
+          id?: string
+          key: string
+          updated_at?: string
+          value: Json
+        }
+        Update: {
+          created_at?: string
+          description?: string | null
+          id?: string
+          key?: string
+          updated_at?: string
+          value?: Json
+        }
+        Relationships: []
+      }
       leave_types: {
         Row: {
           accrual_rate_days_per_month: number
@@ -878,6 +906,32 @@ export type Database = {
         Args: { p_decision: string; p_request_id: string }
         Returns: undefined
       }
+      submit_leave_request: {
+        Args: {
+          p_end_date: string
+          p_leave_type_id: string
+          p_reason?: string | null
+          p_start_date: string
+        }
+        Returns: string
+      }
+      approve_leave_request: {
+        Args: { p_request_id: string }
+        Returns: undefined
+      }
+      reject_leave_request: {
+        Args: { p_request_id: string }
+        Returns: undefined
+      }
+      cancel_leave_request: {
+        Args: { p_request_id: string }
+        Returns: undefined
+      }
+      calculate_working_days: {
+        Args: { p_end_date: string; p_start_date: string }
+        Returns: number
+      }
+      get_weekend_days: { Args: Record<PropertyKey, never>; Returns: string[] }
       is_finance_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
       is_hr_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
       is_reporting_line: { Args: { target_employee: string }; Returns: boolean }
@@ -1056,6 +1110,7 @@ export type Holiday = Tables<"holidays">
 export type LeaveBalance = Tables<"leave_balances">
 export type LeaveRequest = Tables<"leave_requests">
 export type LeaveType = Tables<"leave_types">
+export type LeaveSetting = Tables<"leave_settings">
 export type Location = Tables<"locations">
 
 export const Constants = {

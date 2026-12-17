@@ -205,6 +205,16 @@ export default function AttendanceApprovals({
     <div className="space-y-5">
       {/* Header row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <div className="text-sm font-medium text-foreground">
+            Attendance regularisation
+          </div>
+          <p className="text-xs text-muted">
+            Correct a past attendance record (retrospective) — e.g. you were
+            marked absent but were actually present. Approved changes update
+            attendance_daily and are audited.
+          </p>
+        </div>
         <div className="flex gap-1" role="tablist" aria-label="Approval views">
           {views.map((v) => (
             <button

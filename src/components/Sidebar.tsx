@@ -18,8 +18,6 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/cn"
 
-export const ESS_PROFILE_PATH = "/profile/aaaa0003-0000-4000-8000-000000000003"
-
 type NavItem = {
   href: string
   label: string
@@ -42,7 +40,6 @@ const navSections: NavSection[] = [
       { href: "/org-chart", label: "Org Chart", icon: Network, exact: false },
       { href: "/attendance", label: "Attendance", icon: CalendarCheck, exact: false },
       { href: "/leave", label: "Leave Management", icon: CalendarDays, exact: false },
-      { href: ESS_PROFILE_PATH, label: "My Profile", icon: UserCircle, exact: false },
     ],
   },
   {
@@ -53,15 +50,17 @@ const navSections: NavSection[] = [
       { href: "/employees/new", label: "Add Employee", icon: UserPlus, exact: false, hrOnly: true },
       { href: "/employees/terminate", label: "Terminate Employee", icon: UserRoundX, exact: false, hrOnly: true },
     ],
-  },
+  }
 ]
 
 function SidebarContent({
   pathname,
   isHrAdmin,
+  profilePath,
 }: {
   pathname: string
   isHrAdmin: boolean
+  profilePath?: string
 }) {
   const visibleSections = useMemo(
     () =>
@@ -116,6 +115,21 @@ function SidebarContent({
             })}
           </div>
         ))}
+        {/* My Profile — always visible at the bottom of Core section */}
+        {profilePath && (
+          <>
+            <div className="mt-4 mb-2 ml-2 text-[10px] font-semibold uppercase tracking-wider text-muted px-2">
+              Self-service
+            </div>
+            <Link
+              href={profilePath}
+              className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors text-slate-600 hover:bg-slate-50 hover:text-foreground"
+            >
+              <UserCircle className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+              My Profile
+            </Link>
+          </>
+        )}
       </nav>
 
       <div className="border-t border-border px-6 py-4">
@@ -130,7 +144,13 @@ function SidebarContent({
 
 const SidebarContentMemo = React.memo(SidebarContent)
 
-export default function Sidebar({ isHrAdmin = false }: { isHrAdmin?: boolean }) {
+export default function Sidebar({
+  isHrAdmin = false,
+  profilePath,
+}: {
+  isHrAdmin?: boolean
+  profilePath?: string
+}) {
   const pathname = usePathname()
-  return <SidebarContentMemo pathname={pathname} isHrAdmin={isHrAdmin} />
+  return <SidebarContentMemo pathname={pathname} isHrAdmin={isHrAdmin} profilePath={profilePath} />
 }

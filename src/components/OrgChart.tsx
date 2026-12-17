@@ -192,13 +192,13 @@ function OrgNodeCard({
   const isCollapsed = collapsed.has(node.id)
   const canViewProfile = fullAccess || allowedSet.has(node.id)
   const cardClass =
-    "block w-60 rounded-2xl bg-surface p-4 shadow-sm ring-1 ring-border transition" +
+    "block w-56 rounded-2xl bg-surface p-3 shadow-sm ring-1 ring-border transition" +
     (canViewProfile ? " hover:shadow-md hover:ring-indigo-300" : "")
 
   const cardBody = (
     <>
       <div className="flex items-center gap-3">
-        <Avatar name={node.label} size="lg" />
+        <Avatar name={node.label} size="md" />
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold text-foreground">
             {node.label}
@@ -378,7 +378,7 @@ export default function OrgChart({
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-2xl bg-surface p-6 shadow-sm ring-1 ring-border">
+      <div className="overflow-x-auto rounded-2xl bg-surface p-8 shadow-sm ring-1 ring-border">
         <div className="org-forest min-w-max">
           {roots.map((root) => (
             <OrgNodeCard

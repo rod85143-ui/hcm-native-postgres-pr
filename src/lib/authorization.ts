@@ -19,20 +19,41 @@ export async function canDecideForEmployee(
     return { allowed: false }
   }
 
-  const rpc = supabase.rpc as unknown as (
-    fn: string,
-    args: Record<string, unknown>,
-  ) => Promise<{ data: boolean | null; error: { message: string } | null }>
-  const { data: inChain, error } = await rpc("is_in_reporting_chain", {
-    viewer: actorEmployeeId,
-    target: targetEmployeeId,
-  })
-  if (error) {
-    return { allowed: false, error: `Unable to verify reporting-line access: ${error.message}` }
+  // Call is_in_reporting_chain via the Supabase REST API directly (fetch).
+  // The supabase-js client's .rpc() method can fail in some server
+  // environments ("Cannot read properties of undefined (reading 'rest')");
+  // fetch bypasses the client transport layer entirely.
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (supabaseUrl && serviceKey) {
+    try {
+      const response = await fetch(`${supabaseUrl}/rest/v1/rpc/is_in_reporting_chain`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+        body: JSON.stringify({ viewer: actorEmployeeId, target: targetEmployeeId }),
+      })
+      const json = await response.json()
+      if (!response.ok || json?.error) {
+        return {
+          allowed: false,
+          error: `Unable to verify reporting-line access: ${json?.error?.message ?? response.statusText}`,
+        }
+      }
+      if (json === true || json?.data === true) {
+        return { allowed: true }
+      }
+    } catch (err) {
+      return {
+        allowed: false,
+        error: `Unable to verify reporting-line access: ${err instanceof Error ? err.message : String(err)}`,
+      }
+    }
   }
-  if (inChain) {
-    return { allowed: true }
-  }
+
   if (actorRole !== "hr_admin" && actorRole !== "super_admin") {
     return { allowed: false }
   }

@@ -1,15 +1,4 @@
-import Link from "next/link"
 import { Building2 } from "lucide-react"
-import { ESS_PROFILE_PATH } from "@/components/Sidebar"
-
-const platformLinks = [
-  { href: "/", label: "Dashboard", icon: Building2 },
-  { href: "/directory", label: "Directory" },
-  { href: "/org-chart", label: "Org Chart" },
-  { href: "/attendance", label: "Attendance" },
-  { href: "/leave", label: "Leave Management" },
-  { href: ESS_PROFILE_PATH, label: "My Profile" },
-]
 
 export default function Footer() {
   return (
@@ -20,17 +9,6 @@ export default function Footer() {
             <Building2 className="h-5 w-5 text-muted" aria-hidden="true" />
             <span className="text-sm font-semibold text-foreground">Premium BPO Solutions</span>
           </div>
-          <nav aria-label="Footer platform links" className="flex gap-6 text-sm">
-            {platformLinks.map((l) => (
-              <Link
-                key={l.href}
-                href={l.href}
-                className="text-slate-600 transition hover:text-indigo-700"
-              >
-                {l.label}
-              </Link>
-            ))}
-          </nav>
           <span className="text-xs text-muted">
             © {new Date().getFullYear()} Premium BPO Solutions. All rights reserved.
           </span>

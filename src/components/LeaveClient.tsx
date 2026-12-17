@@ -2,17 +2,17 @@
 
 import { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
-import { CalendarDays, CalendarX, Check, CheckCircle2, Clock3, Loader2, X } from "lucide-react"
+import { CalendarDays, CalendarX, Check, CheckCircle2, Clock3, Loader2, X, Plus, AlertCircle, Trash2 } from "lucide-react"
 import StatCard from "@/components/StatCard"
 import { StatusPill } from "@/components/StatusPill"
-import { postDecision, type Decision } from "@/lib/decide"
+import { postDecision, submitLeaveRequest, cancelLeaveRequest, type Decision } from "@/lib/decide"
 import { cn } from "@/lib/cn"
 import type { LeaveBalanceWithName, LeaveRequestWithName } from "@/lib/data"
 import type { Holiday } from "@/types/database.types"
 
 const ALL = "all"
 
-type Tab = "requests" | "balances" | "holidays"
+type Tab = "requests" | "balances" | "holidays" | "submit"
 
 function fmtDate(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", {
@@ -52,6 +52,15 @@ export default function LeaveClient({
   const [tab, setTab] = useState<Tab>("requests")
   const [statusFilter, setStatusFilter] = useState(ALL)
   const [query, setQuery] = useState("")
+  const [submitBusy, setSubmitBusy] = useState(false)
+  const [cancelBusy, setCancelBusy] = useState<string | null>(null)
+  const [submitForm, setSubmitForm] = useState({
+    leave_type_id: "",
+    start_date: "",
+    end_date: "",
+    reason: "",
+  })
+  const [submitError, setSubmitError] = useState<string | null>(null)
 
   async function decide(row: LeaveRequestWithName, decision: Decision) {
     if (
@@ -95,6 +104,88 @@ export default function LeaveClient({
     }
   }
 
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (submitBusy) return
+    if (!submitForm.leave_type_id || !submitForm.start_date || !submitForm.end_date) {
+      setSubmitError("Please fill in all required fields.")
+      return
+    }
+    setSubmitBusy(true)
+    setSubmitError(null)
+    setToast(null)
+    try {
+      if (live) {
+        const result = await submitLeaveRequest({
+          leave_type_id: submitForm.leave_type_id,
+          start_date: submitForm.start_date,
+          end_date: submitForm.end_date,
+          reason: submitForm.reason.trim() || undefined,
+        })
+        setToast({ ok: true, text: result.message })
+        setSubmitForm({ leave_type_id: "", start_date: "", end_date: "", reason: "" })
+        if (live) router.refresh()
+      } else {
+        setToast({
+          ok: true,
+          text: "Leave request submitted (demo mode — not persisted).",
+        })
+        setSubmitForm({ leave_type_id: "", start_date: "", end_date: "", reason: "" })
+      }
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Failed to submit leave request.")
+    } finally {
+      setSubmitBusy(false)
+    }
+  }
+
+  async function handleCancelRequest(row: LeaveRequestWithName) {
+    if (
+      !live ||
+      row.employee_id !== employeeId ||
+      row.status !== "pending"
+    ) {
+      return
+    }
+    if (cancelBusy) return
+    if (!confirm("Cancel this pending leave request? The reserved balance will be released.")) return
+    setCancelBusy(row.id)
+    setToast(null)
+    try {
+      if (live) {
+        const result = await cancelLeaveRequest(row.id)
+        setToast({ ok: true, text: result.message })
+        setRequests((prev) =>
+          prev.map((r) =>
+            r.id === row.id
+              ? { ...r, status: "cancelled", updated_at: new Date().toISOString() }
+              : r,
+          ),
+        )
+        if (live) router.refresh()
+      } else {
+        setToast({
+          ok: true,
+          text: "Leave request cancelled (demo mode — not persisted).",
+        })
+        setRequests((prev) =>
+          prev.map((r) =>
+            r.id === row.id
+              ? { ...r, status: "cancelled", updated_at: new Date().toISOString() }
+              : r,
+          ),
+        )
+      }
+    } catch (err) {
+      setToast({
+        ok: false,
+        text: err instanceof Error ? err.message : "Cancellation failed.",
+      })
+    } finally {
+      setCancelBusy(null)
+    }
+  }
+
   const stats = useMemo(
     () => ({
       pending: requests.filter((r) => r.status === "pending").length,
@@ -125,10 +216,17 @@ export default function LeaveClient({
     )
   }, [balances, query])
 
+  // Current user's balances for the submit form
+  const myBalances = useMemo(() => {
+    if (!employeeId) return []
+    return balances.filter((b) => b.employee_id === employeeId)
+  }, [balances, employeeId])
+
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: "requests", label: "Requests", count: requests.length },
     { id: "balances", label: "Balances", count: balances.length },
     { id: "holidays", label: "Holidays", count: holidays.length },
+    { id: "submit", label: "Submit Request", count: 0 },
   ]
 
   return (
@@ -163,14 +261,16 @@ export default function LeaveClient({
                 )}
               >
                 {t.label}
-                <span
-                  className={cn(
-                    "rounded-full px-1.5 py-0.5 text-[11px] font-semibold",
-                    tab === t.id ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-500",
-                  )}
-                >
-                  {t.count}
-                </span>
+                {t.count > 0 && (
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 py-0.5 text-[11px] font-semibold",
+                      tab === t.id ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-500",
+                    )}
+                  >
+                    {t.count}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -186,6 +286,7 @@ export default function LeaveClient({
                 <option value="pending">Pending</option>
                 <option value="approved">Approved</option>
                 <option value="rejected">Rejected</option>
+                <option value="cancelled">Cancelled</option>
               </select>
             )}
             <input
@@ -211,7 +312,7 @@ export default function LeaveClient({
                   <th className="px-5 py-3 font-medium">Days</th>
                   <th className="px-5 py-3 font-medium">Reason</th>
                   <th className="px-5 py-3 font-medium">Status</th>
-                  <th className="px-5 py-3 text-right font-medium">Decision</th>
+                  <th className="px-5 py-3 text-right font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -280,6 +381,21 @@ export default function LeaveClient({
                               <span className="sr-only">Reject</span>
                             </button>
                           </span>
+                        ) : r.employee_id === employeeId && r.status === "pending" && live ? (
+                          <button
+                            type="button"
+                            disabled={cancelBusy !== null}
+                            onClick={() => handleCancelRequest(r)}
+                            title="Cancel request"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white text-amber-600 shadow-sm ring-1 ring-inset ring-amber-200 transition hover:bg-amber-50 focus:outline-none focus:ring-2 focus:ring-amber-100 disabled:opacity-50"
+                          >
+                            {cancelBusy === r.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span className="sr-only">Cancel</span>
+                          </button>
                         ) : (
                           <span className="text-xs text-muted">
                             {r.status === "pending" ? "Awaiting approver" : "—"}
@@ -294,6 +410,120 @@ export default function LeaveClient({
           </div>
         )}
 
+        {/* Submit Request Form */}
+        {tab === "submit" && (
+          <div className="p-4 sm:p-6 max-w-xl mx-auto">
+            <h3 className="text-lg font-semibold text-foreground mb-4">Submit Leave Request</h3>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label htmlFor="leave_type_id" className="block text-sm font-medium text-foreground mb-1">
+                  Leave Type <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  id="leave_type_id"
+                  value={submitForm.leave_type_id}
+                  onChange={(e) => setSubmitForm({ ...submitForm, leave_type_id: e.target.value })}
+                  required
+                  className="w-full h-9 rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                >
+                  <option value="">Select leave type</option>
+                  {myBalances.map((b) => (
+                    <option key={b.leave_type_id} value={b.leave_type_id}>
+                      {b.leave_type_name} (Available: {Number(b.entitled_days) + Number(b.carried_over_days) - Number(b.used_days) - Number(b.pending_days)} days)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="start_date" className="block text-sm font-medium text-foreground mb-1">
+                    Start Date <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="start_date"
+                    type="date"
+                    value={submitForm.start_date}
+                    onChange={(e) => setSubmitForm({ ...submitForm, start_date: e.target.value })}
+                    required
+                    min={new Date().toISOString().split("T")[0]}
+                    className="w-full h-9 rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="end_date" className="block text-sm font-medium text-foreground mb-1">
+                    End Date <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="end_date"
+                    type="date"
+                    value={submitForm.end_date}
+                    onChange={(e) => setSubmitForm({ ...submitForm, end_date: e.target.value })}
+                    required
+                    min={submitForm.start_date || new Date().toISOString().split("T")[0]}
+                    className="w-full h-9 rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="reason" className="block text-sm font-medium text-foreground mb-1">
+                  Reason (optional)
+                </label>
+                <textarea
+                  id="reason"
+                  value={submitForm.reason}
+                  onChange={(e) => setSubmitForm({ ...submitForm, reason: e.target.value })}
+                  rows={3}
+                  maxLength={2000}
+                  className="w-full h-24 rounded-lg border border-border bg-white px-3 text-sm text-foreground shadow-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 resize-none"
+                  placeholder="Brief reason for leave..."
+                />
+              </div>
+
+              {submitError && (
+                <p className="text-sm text-rose-600 flex items-center gap-1.5" role="alert">
+                  <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                  {submitError}
+                </p>
+              )}
+
+              <div className="flex items-center gap-3 pt-2">
+                <button
+                  type="submit"
+                  disabled={submitBusy}
+                  className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:opacity-50"
+                >
+                  {submitBusy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      Submitting...
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      Submit Request
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("requests")}
+                  className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-white px-4 text-sm font-medium text-slate-600 shadow-sm ring-1 ring-inset ring-slate-200 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-100"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                  Cancel
+                </button>
+              </div>
+
+              <p className="text-xs text-muted">
+                Working days are calculated automatically excluding weekends (Sat/Sun) and public holidays.
+                The requested days will be reserved from your available balance until approved or rejected.
+              </p>
+            </form>
+          </div>
+        )}
+
         {/* Balances table */}
         {tab === "balances" && (
           <div className="overflow-x-auto">
@@ -304,6 +534,7 @@ export default function LeaveClient({
                   <th className="px-5 py-3 font-medium">Type</th>
                   <th className="px-5 py-3 font-medium">Entitled + carried</th>
                   <th className="px-5 py-3 font-medium">Used</th>
+                  <th className="px-5 py-3 font-medium">Pending</th>
                   <th className="px-5 py-3 font-medium">Remaining</th>
                   <th className="px-5 py-3 font-medium">Utilisation</th>
                 </tr>
@@ -311,7 +542,7 @@ export default function LeaveClient({
               <tbody>
                 {filteredBalances.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-5 py-10 text-center text-muted">
+                    <td colSpan={7} className="px-5 py-10 text-center text-muted">
                       No leave balances match the current search.
                     </td>
                   </tr>
@@ -319,7 +550,9 @@ export default function LeaveClient({
                   filteredBalances.map((b) => {
                     const total = Number(b.entitled_days) + Number(b.carried_over_days)
                     const used = Number(b.used_days)
-                    const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0
+                    const pending = Number(b.pending_days)
+                    const available = total - used - pending
+                    const pct = total > 0 ? Math.min(100, Math.round(((used + pending) / total) * 100)) : 0
                     return (
                       <tr
                         key={b.id}
@@ -337,8 +570,11 @@ export default function LeaveClient({
                         <td className="whitespace-nowrap px-5 py-3 text-slate-600">
                           {used}
                         </td>
+                        <td className="whitespace-nowrap px-5 py-3 text-amber-600 font-medium">
+                          {pending}
+                        </td>
                         <td className="whitespace-nowrap px-5 py-3 font-semibold text-foreground">
-                          {total - used}
+                          {available}
                         </td>
                         <td className="px-5 py-3">
                           <div className="flex items-center gap-2">

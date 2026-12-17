@@ -553,6 +553,7 @@ export interface LeaveManagementData {
   requests: LeaveRequestWithName[]
   balances: LeaveBalanceWithName[]
   holidays: Holiday[]
+  leaveTypes: LeaveType[]
   dataMode: "supabase" | "demo"
 }
 
@@ -587,6 +588,7 @@ export async function getLeaveManagement(): Promise<LeaveManagementData> {
         leave_type_name: lt.get(b.leave_type_id)?.name ?? "Unknown",
       })),
       holidays: hol.data ?? [],
+      leaveTypes: types.data ?? [],
       dataMode: "supabase",
     }
   }
@@ -606,6 +608,7 @@ export async function getLeaveManagement(): Promise<LeaveManagementData> {
     holidays: [...demoHolidays].sort((a, b) =>
       a.holiday_date.localeCompare(b.holiday_date),
     ),
+    leaveTypes: demoLeaveTypes,
     dataMode: "demo",
   }
 }

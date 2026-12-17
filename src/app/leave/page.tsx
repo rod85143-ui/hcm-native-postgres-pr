@@ -50,6 +50,11 @@ export default async function LeavePage() {
           yourself and your reporting line. Assigned managers and HR admins can
           decide requests within their authorized scope.
         </p>
+        <p className="mt-1 text-sm text-muted">
+          <strong>Leave requests</strong> are for requesting future time off
+          (prospective). They deduct from your leave balance and are approved or
+          rejected by your manager or HR.
+        </p>
       </div>
 
       {data.dataMode === "demo" && (

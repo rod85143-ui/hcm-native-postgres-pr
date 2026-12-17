@@ -28,3 +28,34 @@ export async function postDecision(
   }
   return body.message ?? "Decision recorded."
 }
+
+export async function submitLeaveRequest(params: {
+  leave_type_id: string
+  start_date: string
+  end_date: string
+  reason?: string
+}): Promise<{ request_id: string; message: string }> {
+  const res = await fetch("/api/leave-requests", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  })
+  const body = (await res.json()) as { error?: string; request_id?: string; message?: string }
+  if (!res.ok) {
+    throw new Error(body.error ?? "The leave request could not be submitted.")
+  }
+  return { request_id: body.request_id!, message: body.message ?? "Leave request submitted." }
+}
+
+export async function cancelLeaveRequest(id: string): Promise<{ message: string }> {
+  const res = await fetch("/api/leave-requests/cancel", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  })
+  const body = (await res.json()) as { error?: string; message?: string }
+  if (!res.ok) {
+    throw new Error(body.error ?? "The leave request could not be cancelled.")
+  }
+  return { message: body.message ?? "Leave request cancelled." }
+}

@@ -18,7 +18,6 @@ import {
 } from "lucide-react"
 import { Avatar } from "@/components/Avatar"
 import { cn } from "@/lib/cn"
-import { ESS_PROFILE_PATH } from "@/components/Sidebar"
 import LogoutButton from "@/components/LogoutButton"
 
 type MobileNavItem = {
@@ -31,7 +30,7 @@ type MobileNavItem = {
 
 const mobileNavItems: MobileNavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard, exact: true },
-  { href: "/directory", label: "Directory", icon: Users, exact: false },
+  { href: "/directory", label: "Employee Directory", icon: Users, exact: false },
   { href: "/org-chart", label: "Org Chart", icon: Network, exact: false },
   { href: "/attendance", label: "Attendance", icon: CalendarCheck, exact: false },
   { href: "/leave", label: "Leave", icon: CalendarDays, exact: false },
@@ -39,7 +38,6 @@ const mobileNavItems: MobileNavItem[] = [
   { href: "/activity-log", label: "Activity Log", icon: History, exact: false, hrOnly: true },
   { href: "/employees/new", label: "Add Employee", icon: UserPlus, exact: false, hrOnly: true },
   { href: "/employees/terminate", label: "Terminate Employee", icon: UserRoundX, exact: false, hrOnly: true },
-  { href: ESS_PROFILE_PATH, label: "My Profile", icon: UserCircle, exact: false },
 ]
 
 function pageTitle(pathname: string): string {
@@ -66,20 +64,17 @@ function TopBarContent({
   pathname,
   dataMode,
   user,
+  profilePath,
   isHrAdmin,
 }: {
   pathname: string
   dataMode: "supabase" | "demo"
   user?: SessionUserChip | null
+  profilePath?: string
   isHrAdmin: boolean
 }) {
   const live = dataMode === "supabase"
-  const chip: SessionUserChip =
-    user ?? {
-      name: "Noor Hassan Shah",
-      title: "Data & Analytics Engineer",
-      profilePath: ESS_PROFILE_PATH,
-    }
+  const chip = user ?? null
 
   const visibleMobileItems = useMemo(
     () => mobileNavItems.filter((item) => !item.hrOnly || isHrAdmin),
@@ -113,19 +108,21 @@ function TopBarContent({
             {live ? "Live Supabase" : "Demo data"}
           </span>
 
-          {/* Signed-in user chip (session user, or demo ESS user) */}
-          <Link
-            href={chip.profilePath}
-            className="flex items-center gap-2.5 rounded-full py-1 pl-1 pr-3 ring-1 ring-inset ring-border transition hover:ring-indigo-300"
-          >
-            <Avatar name={chip.name} size="sm" />
-            <span className="hidden leading-tight sm:block">
-              <span className="block text-xs font-semibold text-foreground">
-                {chip.name}
+          {/* Signed-in user chip (session user) */}
+          {chip && (
+            <Link
+              href={chip.profilePath}
+              className="flex items-center gap-2.5 rounded-full py-1 pl-1 pr-3 ring-1 ring-inset ring-border transition hover:ring-indigo-300"
+            >
+              <Avatar name={chip.name} size="sm" />
+              <span className="hidden leading-tight sm:block">
+                <span className="block text-xs font-semibold text-foreground">
+                  {chip.name}
+                </span>
+                <span className="block text-[11px] text-muted">{chip.title}</span>
               </span>
-              <span className="block text-[11px] text-muted">{chip.title}</span>
-            </span>
-          </Link>
+            </Link>
+          )}
           {user && <LogoutButton />}
         </div>
       </div>
@@ -156,7 +153,16 @@ function TopBarContent({
               {item.label}
             </Link>
           )
-        })}
+        }        )}
+        {profilePath && (
+          <Link
+            href={profilePath}
+            className="inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-full px-3 text-xs font-medium transition-colors text-slate-600 hover:bg-slate-50 hover:text-foreground"
+          >
+            <UserCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            My Profile
+          </Link>
+        )}
       </nav>
     </header>
   )
@@ -167,10 +173,12 @@ const TopBarContentMemo = React.memo(TopBarContent)
 export default function TopBar({
   dataMode,
   user,
+  profilePath,
   isHrAdmin = false,
 }: {
   dataMode: "supabase" | "demo"
   user?: SessionUserChip | null
+  profilePath?: string
   isHrAdmin?: boolean
 }) {
   const pathname = usePathname()
@@ -179,6 +187,7 @@ export default function TopBar({
       pathname={pathname}
       dataMode={dataMode}
       user={user}
+      profilePath={profilePath}
       isHrAdmin={isHrAdmin}
     />
   )

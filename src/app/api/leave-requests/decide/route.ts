@@ -8,8 +8,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
  * POST /api/leave-requests/decide
  * Body: { id: uuid, decision: "approved" | "rejected" }
  *
- * The SECURITY DEFINER RPC applies the same authorization as
- * `leave_requests_update_decider` and atomically records the decision and its
+ * Routes the decision to the hardened atomic RPCs introduced in HCM-T11:
+ *   - approved -> approve_leave_request(p_request_id)
+ *   - rejected -> reject_leave_request(p_request_id)
+ *
+ * The SECURITY DEFINER RPCs apply the same authorization as
+ * `leave_requests_update_decider` and atomically record the decision and its
  * balance change. Audit triggers retain the caller's auth.uid().
  */
 export async function POST(request: Request) {
@@ -81,9 +85,9 @@ export async function POST(request: Request) {
     )
   }
 
-  const { error: decisionError } = await supabase.rpc("decide_leave_request", {
+  const rpcName = decision === "approved" ? "approve_leave_request" : "reject_leave_request"
+  const { error: decisionError } = await supabase.rpc(rpcName, {
     p_request_id: id,
-    p_decision: decision,
   })
   if (decisionError) {
     if (decisionError.code === "42501") {
