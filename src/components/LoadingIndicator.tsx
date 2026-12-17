@@ -8,7 +8,7 @@ export default function LoadingIndicator() {
   const searchParams = useSearchParams()
   const [isLoading, setIsLoading] = useState(false)
   const isInitialMount = useRef(true)
-  const timeoutRef = useRef<NodeJS.Timeout>()
+  const timeoutRef = useRef<NodeJS.Timeout | undefined>(undefined)
 
   useEffect(() => {
     if (isInitialMount.current) {
