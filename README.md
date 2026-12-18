@@ -49,6 +49,8 @@ pipeline and Vercel. For a focused Entra sign-in walkthrough, see
 | T9 Immutable audit logs | `00005_audit_logs.sql` |
 | T10 Reconciliation & ESS docs | `etl/reconcile/report.py`, `/profile/[id]` |
 | Approvals (attendance + leave) | `00010_attendance_approvals.sql`, `/api/attendance-approvals*`, `/api/leave-requests/decide` |
+| T11 Atomic leave engine & transactional RPCs | `supabase/migrations/00021…00023`, `supabase/migrations/00022_atomic_leave_engine.sql`, `supabase/migrations/00023_leave_engine_hardening.sql`, `/api/leave-requests`, `/api/leave-requests/cancel`, `src/lib/authorization.ts` |
+| T12 Idempotent monthly leave accrual | `supabase/migrations/00026_leave_accrual_ledger.sql`, `etl/accrue/accrue_leave.py`, `tests/test_accrual_concurrency.py` |
 
 ## Verify everything
 
@@ -56,7 +58,22 @@ pipeline and Vercel. For a focused Entra sign-in walkthrough, see
 python scripts/validate_migrations.py   # migration, RLS, audit, and org checks
 python scripts/run_etl_local.py        # fresh DB, local sample sign-off, ETL twice
 npx tsc --noEmit && npm run lint       # frontend type & lint gates
+python -m unittest tests.test_accrual_concurrency tests.test_etl_integrity  # T11/T12 unit tests
 ```
 
 The local ETL harness uses an isolated database and temporary outputs. For a
 real import, use a fresh, migration-only database; do not seed demo rows first.
+
+## T11 — Atomic Leave Engine & Transactional RPCs
+
+- **Migrations:** `00022_atomic_leave_engine.sql`, `00023_leave_engine_hardening.sql`
+- **RPCs:** `submit_leave_request`, `approve_leave_request`, `reject_leave_request`, `cancel_leave_request`
+- **API routes:** `POST /api/leave-requests`, `POST /api/leave-requests/decide`, `POST /api/leave-requests/cancel`
+- **Hardening in 00023:** GiST exclusion constraint (`leave_requests_no_overlap`) prevents concurrent overlapping submissions; `calculate_working_days()` fixed to prevent double-subtraction of holidays falling on weekends; `approve_leave_request()` replaced silent `LEAST()` capping with explicit balance validation.
+
+## T12 — Idempotent Monthly Leave Accrual Workflow
+
+- **Migration:** `00026_leave_accrual_ledger.sql` — `leave_accrual_ledger` table with unique constraint on `(employee_id, leave_type_id, accrual_month)`, RLS, indexes.
+- **Python:** `etl/accrue/accrue_leave.py` — monthly accrual engine with `INSERT ... RETURNING` idempotency, conditional balance updates, dry-run mode, reconciliation report.
+- **Concurrency fix:** Ledger insert + balance update are transactional; balance is updated only when `INSERT ... RETURNING` produces a row, preventing duplicate credits under concurrent execution.
+- **Tests:** `tests/test_accrual_concurrency.py` — 7 tests covering idempotency, concurrency, rollback, dry-run.

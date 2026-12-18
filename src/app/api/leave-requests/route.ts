@@ -3,16 +3,7 @@ import { getSessionEmployee } from "@/lib/session-employee"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
-/**
- * POST /api/leave-requests
- * Body: { leave_type_id: uuid, start_date: "YYYY-MM-DD", end_date: "YYYY-MM-DD", reason?: string }
- *
- * Submits a leave request for the current employee.
- * The SECURITY DEFINER RPC validates balance, prevents overlaps,
- * calculates working days (excl. weekends/holidays), and reserves pending_days.
- * Audit triggers record the insertion.
- */
-export async function POST(request: Request) {
+export async function POST(request: Request): Promise<Response> {
   const { supabase, employeeId, error, status } = await getSessionEmployee()
   if (!supabase) {
     return NextResponse.json({ error }, { status: status ?? 503 })
@@ -66,7 +57,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Provide `end_date` (YYYY-MM-DD)." }, { status: 400 })
   }
 
-  if (reason !== undefined && reason !== null && reason !== "" && typeof reason !== "string") {
+  if (typeof reason !== "string" && reason !== null && reason !== "") {
     return NextResponse.json({ error: "`reason` must be a string if provided." }, { status: 400 })
   }
   if (typeof reason === "string" && reason.length > 2000) {

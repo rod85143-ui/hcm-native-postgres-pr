@@ -899,6 +899,101 @@ export type Database = {
           },
         ]
       }
+      notification_log: {
+        Row: {
+          id: string
+          event_type: string
+          source_event_id: string
+          source_event_table: string
+          recipient_email: string
+          recipient_role: string
+          template_type: string
+          status: string
+          retry_count: number
+          max_retries: number
+          error_message: string | null
+          error_code: string | null
+          created_at: string
+          updated_at: string
+          sent_at: string | null
+          delivered_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          id?: string
+          event_type: string
+          source_event_id: string
+          source_event_table?: string
+          recipient_email: string
+          recipient_role: string
+          template_type: string
+          status?: string
+          retry_count?: number
+          max_retries?: number
+          error_message?: string | null
+          error_code?: string | null
+          created_at?: string
+          updated_at?: string
+          sent_at?: string | null
+          delivered_at?: string | null
+        }
+        Update: {
+          id?: string
+          event_type?: string
+          source_event_id?: string
+          source_event_table?: string
+          recipient_email?: string
+          recipient_role?: string
+          template_type?: string
+          status?: string
+          retry_count?: number
+          max_retries?: number
+          error_message?: string | null
+          error_code?: string | null
+          created_at?: string
+          updated_at?: string
+          sent_at?: string | null
+          delivered_at?: string | null
+        }
+        Relationships: []
+      }
+      notification_delivery: {
+        Row: {
+          id: string
+          notification_log_id: string
+          resend_message_id: string
+          recipient_email: string
+          template_type: string
+          status: string
+          sent_at: string
+          delivered_at: string | null
+          error_message: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          id?: string
+          notification_log_id: string
+          resend_message_id: string
+          recipient_email: string
+          template_type: string
+          status?: string
+          sent_at?: string
+          delivered_at?: string | null
+          error_message?: string | null
+        }
+        Update: {
+          id?: string
+          notification_log_id?: string
+          resend_message_id?: string
+          recipient_email?: string
+          template_type?: string
+          status?: string
+          sent_at?: string
+          delivered_at?: string | null
+          error_message?: string | null
+        }
+        Relationships: []
+      }
     }
     Functions: {
       custom_access_token_hook: { Args: { event: Json }; Returns: Json }
@@ -1112,6 +1207,8 @@ export type LeaveRequest = Tables<"leave_requests">
 export type LeaveType = Tables<"leave_types">
 export type LeaveSetting = Tables<"leave_settings">
 export type Location = Tables<"locations">
+export type NotificationLog = Tables<"notification_log">
+export type NotificationDelivery = Tables<"notification_delivery">
 
 export const Constants = {
   public: {

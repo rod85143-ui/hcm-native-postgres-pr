@@ -4,19 +4,7 @@ import { canDecideForEmployee } from "@/lib/authorization"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
-/**
- * POST /api/leave-requests/decide
- * Body: { id: uuid, decision: "approved" | "rejected" }
- *
- * Routes the decision to the hardened atomic RPCs introduced in HCM-T11:
- *   - approved -> approve_leave_request(p_request_id)
- *   - rejected -> reject_leave_request(p_request_id)
- *
- * The SECURITY DEFINER RPCs apply the same authorization as
- * `leave_requests_update_decider` and atomically record the decision and its
- * balance change. Audit triggers retain the caller's auth.uid().
- */
-export async function POST(request: Request) {
+export async function POST(request: Request): Promise<Response> {
   const { supabase, employeeId, role, error, status } = await getSessionEmployee()
   if (!supabase) {
     return NextResponse.json({ error }, { status: status ?? 503 })
@@ -31,17 +19,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Leave-approval permission required." }, { status: 403 })
   }
 
-  let body: unknown
-  try {
-    body = await request.json()
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 })
-  }
+  const body = await request.json()
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 })
   }
 
-  const { id, decision } = body as { id?: unknown; decision?: unknown }
+  const id = (body as any).id
+  const decision = (body as any).decision
   if (typeof id !== "string" || !UUID.test(id) || (decision !== "approved" && decision !== "rejected")) {
     return NextResponse.json(
       { error: 'Provide `id` (uuid) and `decision` ("approved" | "rejected").' },
@@ -51,7 +35,7 @@ export async function POST(request: Request) {
 
   const { data: row, error: fetchError } = await supabase
     .from("leave_requests")
-    .select("*")
+    .select("*, leave_types(name, code), employees(first_name, last_name, work_email)")
     .eq("id", id)
     .maybeSingle()
   if (fetchError) {
@@ -61,17 +45,9 @@ export async function POST(request: Request) {
     )
   }
   if (!row) {
-    return NextResponse.json(
-      { error: "Request not found." },
-      { status: 404 },
-    )
+    return NextResponse.json({ error: "Request not found." }, { status: 404 })
   }
-  const authorization = await canDecideForEmployee(
-    supabase,
-    employeeId,
-    role,
-    row.employee_id,
-  )
+  const authorization = await canDecideForEmployee(supabase, employeeId, role, row.employee_id)
   if (authorization.error) {
     return NextResponse.json({ error: authorization.error }, { status: 503 })
   }
@@ -86,27 +62,16 @@ export async function POST(request: Request) {
   }
 
   const rpcName = decision === "approved" ? "approve_leave_request" : "reject_leave_request"
-  const { error: decisionError } = await supabase.rpc(rpcName, {
-    p_request_id: id,
-  })
+  const { error: decisionError } = await supabase.rpc(rpcName, { p_request_id: id })
   if (decisionError) {
     if (decisionError.code === "42501") {
-      return NextResponse.json(
-        { error: "Decision rejected by RLS." },
-        { status: 403 },
-      )
+      return NextResponse.json({ error: "Decision rejected by RLS." }, { status: 403 })
     }
     if (decisionError.code === "P0002") {
-      return NextResponse.json(
-        { error: "Request not found or not visible under RLS." },
-        { status: 404 },
-      )
+      return NextResponse.json({ error: "Request not found or not visible under RLS." }, { status: 404 })
     }
     if (decisionError.code === "55000" || decisionError.code === "23514") {
-      return NextResponse.json(
-        { error: decisionError.message },
-        { status: 409 },
-      )
+      return NextResponse.json({ error: decisionError.message }, { status: 409 })
     }
     return NextResponse.json(
       { error: `Unable to record the leave decision: ${decisionError.message}` },
@@ -116,9 +81,8 @@ export async function POST(request: Request) {
 
   return NextResponse.json({
     ok: true,
-    message:
-      decision === "approved"
-        ? "Approved. The leave balance was updated."
-        : "Rejected — the decision is recorded in the audit trail.",
+    message: decision === "approved"
+      ? "Approved. The leave balance was updated."
+      : "Rejected — the decision is recorded in the audit trail.",
   })
 }

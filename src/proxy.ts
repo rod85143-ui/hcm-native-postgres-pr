@@ -52,17 +52,31 @@ export async function proxy(request: NextRequest) {
       },
     })
 
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser()
+  let user = null
+  let getUserError: { name?: string; code?: string; message?: string } | null =
+    null
+  try {
+    const {
+      data: { user: u },
+      error,
+    } = await supabase.auth.getUser()
+    user = u
+    getUserError = error
+  } catch (err) {
+    // A stale/invalid refresh token cookie causes Supabase to throw
+    // AuthApiError (refresh_token_not_found) instead of returning an error
+    // object. Treat it as an anonymous session so the request falls through
+    // to the login redirect instead of crashing the middleware.
+    getUserError = err as { name?: string; code?: string; message?: string }
+  }
 
-  if (error && !demoMode) {
+  if (getUserError && !demoMode) {
     // No session cookie is the normal anonymous state — fall through so the
     // request is redirected to /login below instead of failing with 503.
     const isMissingSession =
-      error.name === "AuthSessionMissingError" ||
-      error.code === "session_not_found"
+      getUserError.name === "AuthSessionMissingError" ||
+      getUserError.code === "session_not_found" ||
+      getUserError.code === "refresh_token_not_found"
     if (!isMissingSession && !isLogin && !isCallback) {
       return unavailable("Unable to verify your sign-in with Supabase right now.")
     }

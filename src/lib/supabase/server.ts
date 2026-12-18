@@ -70,7 +70,8 @@ export async function getServerUser() {
     // not a verification failure — callers expect null in that case.
     if (
       error.name === "AuthSessionMissingError" ||
-      error.code === "session_not_found"
+      error.code === "session_not_found" ||
+      error.code === "refresh_token_not_found"
     ) {
       return null
     }
