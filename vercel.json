@@ -13,7 +13,7 @@
     },
     {
       "path": "/api/cron/notifications/retry",
-      "schedule": "*/5 * * * *"
+      "schedule": "0 0 * * *"
     }
   ],
   "rewrites": [
