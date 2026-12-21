@@ -42,34 +42,25 @@ function verifyWebhookSignature(authHeader: string | null): boolean {
 
 /**
  * Resolve the manager's email for a given employee.
+ * Uses a single self-join query instead of N+1 sequential queries.
  */
 async function resolveManagerEmail(
   supabase: ReturnType<typeof getServiceSupabaseClient>,
   employeeId: string
 ): Promise<{ email: string | null; name: string | null }> {
-  const { data: employee } = await (supabase as any)
+  const { data: manager } = await (supabase as any)
     .from("employees")
-    .select("manager_id, first_name, last_name, work_email")
+    .select("manager:manager_id(first_name, last_name, work_email)")
     .eq("id", employeeId)
     .maybeSingle()
 
-  if (!employee || !employee.manager_id) {
-    return { email: null, name: null }
-  }
-
-  const { data: manager } = await (supabase as any)
-    .from("employees")
-    .select("first_name, last_name, work_email")
-    .eq("id", employee.manager_id)
-    .maybeSingle()
-
-  if (!manager) {
+  if (!manager || !manager.manager) {
     return { email: null, name: null }
   }
 
   return {
-    email: manager.work_email,
-    name: `${manager.first_name} ${manager.last_name}`,
+    email: manager.manager.work_email || null,
+    name: `${manager.manager.first_name ?? ""} ${manager.manager.last_name ?? ""}`.trim() || null,
   }
 }
 
@@ -101,6 +92,7 @@ async function resolveHrAdminEmails(
 
 /**
  * Check if a leave request exceeds the escalation threshold for its leave type.
+ * Uses a single query with ORDER BY/LIMIT instead of N+1 sequential queries.
  */
 async function checkEscalationThreshold(
   supabase: ReturnType<typeof getServiceSupabaseClient>,
@@ -112,20 +104,12 @@ async function checkEscalationThreshold(
     .from("leave_policies")
     .select("escalation_threshold_days")
     .eq("leave_type_id", leaveTypeId)
-    .eq("department_id", departmentId)
+    .or(`department_id.eq.${departmentId},department_id.is.null`)
+    .order("department_id", { ascending: false })
+    .limit(1)
     .maybeSingle()
 
-  let threshold = (policy as any)?.escalation_threshold_days
-
-  if (threshold === null || threshold === undefined) {
-    const { data: defaultPolicy } = await (supabase as any)
-      .from("leave_policies")
-      .select("escalation_threshold_days")
-      .eq("leave_type_id", leaveTypeId)
-      .is("department_id", null)
-      .maybeSingle()
-    threshold = (defaultPolicy as any)?.escalation_threshold_days
-  }
+  const threshold = (policy as any)?.escalation_threshold_days
 
   if (threshold === null || threshold === undefined) return false
   return daysRequested > threshold

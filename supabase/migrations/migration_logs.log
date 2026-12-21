@@ -1,0 +1,7 @@
+src/app/api/leave-requests/route.ts(173,8): error TS2552: Cannot find name 'requestId'. Did you mean 'Request'?
+tests/notifications.test.ts(10,65): error TS2307: Cannot find module 'vitest' or its corresponding type declarations.
+tests/notifications.test.ts(51,3): error TS2459: Module '"@/lib/notifications"' declares 'renderLeaveRequestSubmitted' locally, but it is not exported.
+tests/notifications.test.ts(52,3): error TS2459: Module '"@/lib/notifications"' declares 'renderLeaveRequestApproved' locally, but it is not exported.
+tests/notifications.test.ts(53,3): error TS2459: Module '"@/lib/notifications"' declares 'renderLeaveRequestRejected' locally, but it is not exported.
+tests/notifications.test.ts(54,3): error TS2459: Module '"@/lib/notifications"' declares 'renderHrEscalation' locally, but it is not exported.
+tests/notifications.test.ts(55,3): error TS2459: Module '"@/lib/notifications"' declares 'renderNotificationFailed' locally, but it is not exported.

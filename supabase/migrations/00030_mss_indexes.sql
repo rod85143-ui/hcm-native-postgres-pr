@@ -76,13 +76,19 @@ create index if not exists idx_leave_balances_emp_year_status
   on public.leave_balances (employee_id, year);
 
 -- ---------------------------------------------------------------------------
--- 6. Directory search indexes (fuzzy name/email lookup for directory pages)
+-- 6. Notification delivery indexes (used by Resend webhook lookups)
 -- ---------------------------------------------------------------------------
-create index if not exists idx_directory_profiles_full_name
-  on public.directory_profiles (full_name);
+create index if not exists idx_notification_delivery_resend_msg_id
+  on public.notification_delivery (resend_message_id);
 
-create index if not exists idx_directory_profiles_employee_code
-  on public.directory_profiles (employee_code);
+create index if not exists idx_notification_delivery_log_id
+  on public.notification_delivery (notification_log_id);
+
+-- ---------------------------------------------------------------------------
+-- 7. Leave balance composite index (employee + leave_type + year)
+-- ---------------------------------------------------------------------------
+create index if not exists idx_leave_balances_emp_type_year
+  on public.leave_balances (employee_id, leave_type_id, year);
 
 -- =============================================================================
 -- End of HCM-T15 Part 1: MSS performance indexes

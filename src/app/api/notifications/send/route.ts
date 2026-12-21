@@ -29,6 +29,34 @@ import { getServiceSupabaseClient } from "@/lib/supabase/server"
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
+interface LeaveRequestRow {
+  id: string
+  employee_id: string
+  leave_type_id: string
+  start_date: string
+  end_date: string
+  days_requested: number
+  reason?: string
+  decided_by?: string | null
+  decided_at?: string | null
+  employees?: {
+    first_name?: string | null
+    last_name?: string | null
+    work_email?: string | null
+    manager_id?: string | null
+  } | null
+  leave_types?: {
+    name?: string | null
+    code?: string | null
+  } | null
+}
+
+interface SendNotificationResult {
+  ok: boolean
+  messageId?: string
+  error?: string | null
+}
+
 export async function POST(request: Request): Promise<Response> {
   const { supabase, employeeId, error, status } = await getSessionEmployee()
   if (!supabase) {
@@ -86,7 +114,7 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
   }
 
-  const req = leaveReq as any
+  const req = leaveReq as LeaveRequestRow
   const employeeName = `${req.employees?.first_name ?? ""} ${req.employees?.last_name ?? ""}`.trim() || "Employee"
   const employeeEmail = req.employees?.work_email || ""
   const leaveTypeName = req.leave_types?.name || "Leave"
@@ -97,17 +125,19 @@ export async function POST(request: Request): Promise<Response> {
   // Resolve manager for new submissions
   let managerEmail: string | null = null
   if (event === "leave_request_submitted") {
-    const { data: manager } = await serviceSupabase
-      .from("employees")
-      .select("first_name, last_name, work_email")
-      .eq("id", req.employees?.manager_id)
-      .maybeSingle()
-    if (manager) {
-      managerEmail = manager.work_email
+    if (req.employees?.manager_id) {
+      const { data: manager } = await serviceSupabase
+        .from("employees")
+        .select("first_name, last_name, work_email")
+        .eq("id", req.employees.manager_id)
+        .maybeSingle()
+      if (manager) {
+        managerEmail = manager.work_email
+      }
     }
   }
 
-  let result: any
+  let result: SendNotificationResult = { ok: true, messageId: undefined, error: null }
 
   if (event === "leave_request_submitted") {
     if (!managerEmail) {
@@ -119,7 +149,7 @@ export async function POST(request: Request): Promise<Response> {
       employeeEmail,
       leaveType: leaveTypeCode,
       leaveTypeName,
-      startDate: req.start_date,
+      startDate: req.start_date!,
       endDate: req.end_date,
       daysRequested,
       reason,
@@ -149,7 +179,7 @@ export async function POST(request: Request): Promise<Response> {
       employeeEmail,
       leaveType: leaveTypeCode,
       leaveTypeName,
-      startDate: req.start_date,
+      startDate: req.start_date!,
       endDate: req.end_date,
       daysRequested,
       decidedBy: req.decided_by || undefined,
@@ -180,7 +210,7 @@ export async function POST(request: Request): Promise<Response> {
       employeeEmail,
       leaveType: leaveTypeCode,
       leaveTypeName,
-      startDate: req.start_date,
+      startDate: req.start_date!,
       endDate: req.end_date,
       daysRequested,
       reason,

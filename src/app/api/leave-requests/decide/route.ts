@@ -4,6 +4,11 @@ import { canDecideForEmployee } from "@/lib/authorization"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
+interface LeaveDecisionBody {
+  id: string
+  decision: "approved" | "rejected"
+}
+
 export async function POST(request: Request): Promise<Response> {
   const { supabase, employeeId, role, error, status } = await getSessionEmployee()
   if (!supabase) {
@@ -24,8 +29,7 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 })
   }
 
-  const id = (body as any).id
-  const decision = (body as any).decision
+  const { id, decision } = body as LeaveDecisionBody
   if (typeof id !== "string" || !UUID.test(id) || (decision !== "approved" && decision !== "rejected")) {
     return NextResponse.json(
       { error: 'Provide `id` (uuid) and `decision` ("approved" | "rejected").' },

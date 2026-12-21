@@ -146,16 +146,38 @@ export interface DashboardStats {
   dataMode: "supabase" | "demo"
 }
 
-/** Directory id → profile lookup shared by the page queries. */
-async function directoryMap(
+/** Directory id → profile lookup shared by the page queries.
+ *
+ * Module-level cache avoids redundant DB fetches within the same request
+ * (e.g., getAttendance + getLeaveManagement both call directoryMap).
+ * Cache expires after DIRECTORY_CACHE_TTL ms to allow data changes.
+ */
+const DIRECTORY_CACHE_TTL_MS = 300_000 // 5 minutes
+let directoryCache: Map<string, DirectoryProfile> | null = null
+let directoryCacheTs = 0
+
+async function getCachedDirectory(
   supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
-) {
+): Promise<Map<string, DirectoryProfile>> {
+  const now = Date.now()
+  if (directoryCache && now - directoryCacheTs < DIRECTORY_CACHE_TTL_MS) {
+    return directoryCache
+  }
   const { data, error } = await supabase.from("directory_profiles").select("*")
   if (error) throw new Error(`directory_profiles: ${error.message}`)
   const profiles = (data ?? [])
     .map(normalizeDirectoryProfile)
     .filter((profile): profile is DirectoryProfile => profile !== null)
-  return new Map<string, DirectoryProfile>(profiles.map((profile) => [profile.id, profile]))
+  directoryCache = new Map<string, DirectoryProfile>(profiles.map((profile) => [profile.id, profile]))
+  directoryCacheTs = now
+  return directoryCache
+}
+
+/** Directory id → profile lookup shared by the page queries. */
+async function directoryMap(
+  supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
+) {
+  return getCachedDirectory(supabase)
 }
 
 function throwQueryError(
@@ -351,12 +373,12 @@ export async function getEmployeeDetail(
       documentsResult,
       holidaysResult,
     ] = await Promise.all([
-      supabase.from("departments").select("*"),
-      supabase.from("locations").select("*"),
+      supabase.from("departments").select("*").eq("id", employee.department_id!),
+      supabase.from("locations").select("*").eq("id", employee.location_id!),
       supabase.from("leave_types").select("*"),
       supabase.from("leave_balances").select("*").eq("employee_id", employeeId),
-      supabase.from("leave_requests").select("*").eq("employee_id", employeeId),
-      supabase.from("employee_documents").select("*").eq("employee_id", employeeId),
+      supabase.from("leave_requests").select("*").eq("employee_id", employeeId).limit(50),
+      supabase.from("employee_documents").select("*").eq("employee_id", employeeId).limit(50),
       supabase.from("holidays").select("*"),
     ])
     throwQueryError(departmentsResult.error, "departments")
@@ -563,9 +585,9 @@ export async function getLeaveManagement(): Promise<LeaveManagementData> {
     const [req, bal, types, hol, directory] = await Promise.all([
       supabase
         .from("leave_requests")
-        .select("*")
+        .select("*", { count: "exact" })
         .order("created_at", { ascending: false })
-        .limit(300),
+        .limit(50),
       supabase.from("leave_balances").select("*").limit(600),
       supabase.from("leave_types").select("*"),
       supabase.from("holidays").select("*").order("holiday_date"),
@@ -1039,4 +1061,310 @@ export async function getDashboardData(): Promise<DashboardData> {
     fullAccess: scope.fullAccess,
     viewerId: scope.viewerId,
   }
+}
+
+/* ===========================================================================
+   HCM-T15: Pagination helpers and MSS indexed query patterns.
+   =========================================================================== */
+
+export interface PaginatedResult<T> {
+  data: T[]
+  count: number
+  page: number
+  pageSize: number
+  totalPages: number
+  hasMore: boolean
+}
+
+export interface PaginationParams {
+  page?: number
+  pageSize?: number
+}
+
+export function paginate<T>(
+  rows: T[],
+  { page = 1, pageSize = 50 }: PaginationParams = {}
+): PaginatedResult<T> {
+  const total = rows.length
+  const totalPages = Math.ceil(total / pageSize)
+  const start = (page - 1) * pageSize
+  const data = rows.slice(start, start + pageSize)
+  return {
+    data,
+    count: total,
+    page,
+    pageSize,
+    totalPages,
+    hasMore: page < totalPages,
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Team Calendar queries (indexed via idx_attendance_daily_emp_date_status,
+   idx_leave_requests_emp_date_status from migration 00030).
+   -------------------------------------------------------------------------- */
+
+export interface CalendarDay {
+  date: string
+  employee_id: string
+  employee_name: string
+  attendance_status: string | null
+  leave_status: string | null
+  is_holiday: boolean
+  holiday_name: string | null
+}
+
+export async function getTeamCalendar(
+  supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
+  scope: VisibilityScope,
+  startDate: string,
+  endDate: string,
+): Promise<CalendarDay[]> {
+  const allowed = scope.fullAccess
+    ? undefined
+    : [...scope.allowedIds]
+
+  // Attendance rows in range, scoped by reporting line.
+  const { data: attendance, error: attError } = await supabase
+    .from("attendance_daily")
+    .select("employee_id, work_date, status")
+    .gte("work_date", startDate)
+    .lte("work_date", endDate)
+    .order("work_date", { ascending: true })
+    .order("employee_id", { ascending: true })
+
+  if (attError) throw new Error(`attendance_daily: ${attError.message}`)
+
+  // Leave requests overlapping the range, scoped by reporting line.
+  const { data: leaveRequests, error: lrError } = await supabase
+    .from("leave_requests")
+    .select("employee_id, start_date, end_date, status")
+    .gte("end_date", startDate)
+    .lte("start_date", endDate)
+    .order("start_date", { ascending: true })
+
+  if (lrError) throw new Error(`leave_requests: ${lrError.message}`)
+
+  // Holidays in range.
+  const { data: holidays, error: hError } = await supabase
+    .from("holidays")
+    .select("holiday_date, name")
+    .gte("holiday_date", startDate)
+    .lte("holiday_date", endDate)
+    .order("holiday_date", { ascending: true })
+
+  if (hError) throw new Error(`holidays: ${hError.message}`)
+
+  const holidayMap = new Map(
+    (holidays ?? []).map((h) => [h.holiday_date, h.name])
+  )
+
+  // Directory for names.
+  const directory = await directoryMap(supabase)
+
+  // Build a set of (employee_id, date) -> attendance status.
+  const attMap = new Map<string, string | null>()
+  for (const r of attendance ?? []) {
+    if (allowed && !allowed.includes(r.employee_id)) continue
+    attMap.set(`${r.employee_id}|${r.work_date}`, r.status)
+  }
+
+  // Build leave status per (employee_id, date).
+  const leaveMap = new Map<string, string | null>()
+  for (const r of leaveRequests ?? []) {
+    if (allowed && !allowed.includes(r.employee_id)) continue
+    const start = new Date(r.start_date)
+    const end = new Date(r.end_date)
+    const cur = new Date(start)
+    while (cur <= end) {
+      const d = cur.toISOString().slice(0, 10)
+      leaveMap.set(`${r.employee_id}|${d}`, r.status)
+      cur.setDate(cur.getDate() + 1)
+    }
+  }
+
+  // Generate calendar days for each employee in scope.
+  const result: CalendarDay[] = []
+  const start = new Date(startDate)
+  const end = new Date(endDate)
+  const cur = new Date(start)
+  while (cur <= end) {
+    const d = cur.toISOString().slice(0, 10)
+    const isHoliday = holidayMap.has(d)
+    const holidayName = holidayMap.get(d) ?? null
+
+    for (const empId of allowed ?? []) {
+      const profile = directory.get(empId)
+      if (!profile) continue
+      result.push({
+        date: d,
+        employee_id: empId,
+        employee_name: profile.full_name,
+        attendance_status: attMap.get(`${empId}|${d}`) ?? null,
+        leave_status: leaveMap.get(`${empId}|${d}`) ?? null,
+        is_holiday: isHoliday,
+        holiday_name: holidayName,
+      })
+    }
+    cur.setDate(cur.getDate() + 1)
+  }
+
+  return result.sort((a, b) => a.date.localeCompare(b.date) || a.employee_name.localeCompare(b.employee_name))
+}
+
+/* ---------------------------------------------------------------------------
+   Holiday Calendar queries (indexed via idx_holidays_holiday_date from
+   migration 00030).
+   -------------------------------------------------------------------------- */
+
+export async function getHolidayCalendar(
+  supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
+  startDate: string,
+  endDate: string
+): Promise<Array<{ date: string; name: string; is_optional: boolean }>> {
+  const { data, error } = await supabase
+    .from("holidays")
+    .select("holiday_date, name, is_optional")
+    .gte("holiday_date", startDate)
+    .lte("holiday_date", endDate)
+    .order("holiday_date", { ascending: true })
+
+  if (error) throw new Error(`holidays: ${error.message}`)
+
+  return (data ?? []).map((h) => ({
+    date: h.holiday_date,
+    name: h.name,
+    is_optional: h.is_optional,
+  }))
+}
+
+/* ---------------------------------------------------------------------------
+   Manager Approval Dashboard queries (indexed via
+   idx_leave_requests_status_emp_created and
+   idx_attendance_adjustments_status_emp_created from migration 00030).
+   -------------------------------------------------------------------------- */
+
+export interface PendingApproval {
+  id: string
+  employee_id: string
+  employee_name: string
+  employee_code: string
+  type: "leave" | "attendance"
+  title: string
+  status: string
+  created_at: string
+  decided_by: string | null
+  decided_at: string | null
+}
+
+export async function getPendingApprovals(
+  supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
+  scope: VisibilityScope,
+  params: PaginationParams = {}
+): Promise<PaginatedResult<PendingApproval>> {
+  const allowed = scope.fullAccess
+    ? undefined
+    : [...scope.allowedIds]
+
+  // Leave requests pending decision.
+  const { data: leaveRows, error: lrError } = await supabase
+    .from("leave_requests")
+    .select("id, employee_id, leave_type_id, start_date, end_date, status, created_at, decided_by, decided_at")
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+
+  if (lrError) throw new Error(`leave_requests: ${lrError.message}`)
+
+  // Attendance adjustments pending decision.
+  const { data: attRows, error: attError } = await supabase
+    .from("attendance_adjustments")
+    .select("id, employee_id, work_date, requested_status, status, created_at, decided_by, decided_at")
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+
+  if (attError) throw new Error(`attendance_adjustments: ${attError.message}`)
+
+  // Directory for names/codes.
+  const directory = await directoryMap(supabase)
+
+  const items: PendingApproval[] = []
+
+  for (const r of leaveRows ?? []) {
+    if (allowed && !allowed.includes(r.employee_id)) continue
+    const p = directory.get(r.employee_id)
+    items.push({
+      id: r.id,
+      employee_id: r.employee_id,
+      employee_name: p?.full_name ?? "Unknown employee",
+      employee_code: p?.employee_code ?? "",
+      type: "leave",
+      title: `Leave: ${r.start_date} → ${r.end_date}`,
+      status: r.status,
+      created_at: r.created_at,
+      decided_by: r.decided_by ?? null,
+      decided_at: r.decided_at ?? null,
+    })
+  }
+
+  for (const r of attRows ?? []) {
+    if (allowed && !allowed.includes(r.employee_id)) continue
+    const p = directory.get(r.employee_id)
+    items.push({
+      id: r.id,
+      employee_id: r.employee_id,
+      employee_name: p?.full_name ?? "Unknown employee",
+      employee_code: p?.employee_code ?? "",
+      type: "attendance",
+      title: `Attendance: ${r.work_date}`,
+      status: r.status,
+      created_at: r.created_at,
+      decided_by: r.decided_by ?? null,
+      decided_at: r.decided_at ?? null,
+    })
+  }
+
+  // Sort by created_at descending (newest first).
+  items.sort((a, b) => b.created_at.localeCompare(a.created_at))
+
+  return paginate(items, params)
+}
+
+/* ---------------------------------------------------------------------------
+   Direct-report scoping helper.
+   -------------------------------------------------------------------------- */
+
+export async function getDirectReports(
+  supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
+  managerId: string
+): Promise<Array<{
+  id: string
+  employee_code: string
+  full_name: string
+  title: string
+  department: string | null
+  employment_status: string
+}>> {
+  const directory = await directoryMap(supabase)
+  const reports = [...directory.values()].filter((p) => p.manager_id === managerId)
+  return reports.map((p) => ({
+    id: p.id,
+    employee_code: p.employee_code,
+    full_name: p.full_name,
+    title: p.title,
+    department: p.department,
+    employment_status: p.employment_status,
+  }))
+}
+
+/* ---------------------------------------------------------------------------
+   Manager subtree scoping: all descendants (direct + indirect reports).
+   -------------------------------------------------------------------------- */
+
+export async function getManagerSubtree(
+  supabase: NonNullable<Awaited<ReturnType<typeof getLiveSupabaseClient>>>,
+  managerId: string
+): Promise<string[]> {
+  const directory = await directoryMap(supabase)
+  const descendants = descendantsOf(managerId, [...directory.values()])
+  return [...descendants]
 }
