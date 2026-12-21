@@ -186,7 +186,7 @@ export async function POST(request: Request): Promise<Response> {
   const { data: leaveReq, error: reqError } = await (supabase as any)
     .from("leave_requests")
     .select(
-      "*, leave_types(name, code), employees(first_name, last_name, work_email, manager_id, department_id)"
+      "*, leave_types(name, code), employees!employee_id(first_name, last_name, work_email, manager_id, department_id)"
     )
     .eq("id", record_id)
     .maybeSingle()

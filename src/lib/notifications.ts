@@ -672,7 +672,7 @@ async function buildNotificationContext(
   const { data: request, error } = await (supabase as any)
     .from("leave_requests")
     .select(
-      "*, leave_types(name, code), employees(first_name, last_name, work_email)"
+      "*, leave_types(name, code), employees!employee_id(first_name, last_name, work_email)"
     )
     .eq("id", sourceEventId)
     .maybeSingle()

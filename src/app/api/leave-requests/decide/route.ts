@@ -39,7 +39,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const { data: row, error: fetchError } = await supabase
     .from("leave_requests")
-    .select("*, leave_types(name, code), employees(first_name, last_name, work_email)")
+    .select("*, leave_types(name, code), employees!employee_id(first_name, last_name, work_email)")
     .eq("id", id)
     .maybeSingle()
   if (fetchError) {
