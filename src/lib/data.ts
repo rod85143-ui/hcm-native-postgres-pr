@@ -105,11 +105,13 @@ export interface EmployeeDetail {
 export interface LeaveRequestWithName extends LeaveRequest {
   employee_name: string
   leave_type_name: string
+  employee_code: string | null
 }
 
 export interface LeaveBalanceWithName extends LeaveBalance {
   employee_name: string
   leave_type_name: string
+  employee_code: string | null
 }
 
 export interface OrgIntegrityReport {
@@ -129,11 +131,13 @@ export interface HrTasksData {
 export interface AttendanceRow extends AttendanceDaily {
   employee_name: string
   department: string | null
+  employee_code: string | null
 }
 
 export interface AttendanceAdjustmentRow extends AttendanceAdjustment {
   employee_name: string
   department: string | null
+  employee_code: string | null
 }
 
 export interface DashboardStats {
@@ -554,6 +558,7 @@ export async function getAttendance(): Promise<AttendanceRow[]> {
         ...r,
         employee_name: p?.full_name ?? "Unknown employee",
         department: p?.department ?? null,
+        employee_code: p?.employee_code ?? null,
       }
     })
   }
@@ -563,6 +568,7 @@ export async function getAttendance(): Promise<AttendanceRow[]> {
       ...r,
       employee_name: byId.get(r.employee_id)?.full_name ?? "Unknown employee",
       department: byId.get(r.employee_id)?.department ?? null,
+      employee_code: byId.get(r.employee_id)?.employee_code ?? null,
     }))
     .sort((a, b) => b.work_date.localeCompare(a.work_date))
 }
@@ -603,11 +609,13 @@ export async function getLeaveManagement(): Promise<LeaveManagementData> {
         ...r,
         employee_name: directory.get(r.employee_id)?.full_name ?? "Unknown employee",
         leave_type_name: lt.get(r.leave_type_id)?.name ?? "Unknown",
+        employee_code: directory.get(r.employee_id)?.employee_code ?? null,
       })),
       balances: (bal.data ?? []).map((b) => ({
         ...b,
         employee_name: directory.get(b.employee_id)?.full_name ?? "Unknown employee",
         leave_type_name: lt.get(b.leave_type_id)?.name ?? "Unknown",
+        employee_code: directory.get(b.employee_id)?.employee_code ?? null,
       })),
       holidays: hol.data ?? [],
       leaveTypes: types.data ?? [],
@@ -621,11 +629,17 @@ export async function getLeaveManagement(): Promise<LeaveManagementData> {
   return {
     requests: [...demoLeaveRequests]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .map((r) => ({ ...r, employee_name: nameOf(r.employee_id), leave_type_name: typeOf(r.leave_type_id) })),
+      .map((r) => ({
+        ...r,
+        employee_name: nameOf(r.employee_id),
+        leave_type_name: typeOf(r.leave_type_id),
+        employee_code: byId.get(r.employee_id)?.employee_code ?? null,
+      })),
     balances: demoLeaveBalances.map((b) => ({
       ...b,
       employee_name: nameOf(b.employee_id),
       leave_type_name: typeOf(b.leave_type_id),
+      employee_code: byId.get(b.employee_id)?.employee_code ?? null,
     })),
     holidays: [...demoHolidays].sort((a, b) =>
       a.holiday_date.localeCompare(b.holiday_date),
@@ -731,6 +745,7 @@ export async function getAttendanceApprovals(): Promise<AttendanceApprovalsData>
         ...r,
         employee_name: directory.get(r.employee_id)?.full_name ?? "Unknown employee",
         department: directory.get(r.employee_id)?.department ?? null,
+        employee_code: directory.get(r.employee_id)?.employee_code ?? null,
       })),
       dataMode: "supabase",
     }
@@ -743,6 +758,7 @@ export async function getAttendanceApprovals(): Promise<AttendanceApprovalsData>
         ...r,
         employee_name: byId.get(r.employee_id)?.full_name ?? "Unknown employee",
         department: byId.get(r.employee_id)?.department ?? null,
+        employee_code: byId.get(r.employee_id)?.employee_code ?? null,
       })),
     dataMode: "demo",
   }
@@ -853,6 +869,7 @@ export async function getDashboardData(): Promise<DashboardData> {
         ...r,
         employee_name: profile?.full_name ?? "Unknown employee",
         department: profile?.department ?? null,
+        employee_code: profile?.employee_code ?? null,
       }
     })
     const trend = buildTrend(attendanceRows)
@@ -956,16 +973,19 @@ export async function getDashboardData(): Promise<DashboardData> {
     ...row,
     employee_name: nameOf(row.employee_id),
     department: byId.get(row.employee_id)?.department ?? null,
+    employee_code: byId.get(row.employee_id)?.employee_code ?? null,
   }))
   const leaveRequests: LeaveRequestWithName[] = demoLeaveRequests.map((row) => ({
     ...row,
     employee_name: nameOf(row.employee_id),
     leave_type_name: typeOf(row.leave_type_id),
+    employee_code: byId.get(row.employee_id)?.employee_code ?? null,
   }))
   const leaveBalances: LeaveBalanceWithName[] = demoLeaveBalances.map((row) => ({
     ...row,
     employee_name: nameOf(row.employee_id),
     leave_type_name: typeOf(row.leave_type_id),
+    employee_code: byId.get(row.employee_id)?.employee_code ?? null,
   }))
   const trend = buildTrend(attendanceRows)
   const attendanceRate = trend.length > 0 ? trend[trend.length - 1].rate : 0
@@ -997,6 +1017,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       ...r,
       employee_name: nameOf(r.employee_id),
       department: byId.get(r.employee_id)?.department ?? null,
+      employee_code: byId.get(r.employee_id)?.employee_code ?? null,
     }))
   const pendingAttendance = attendanceRequests
     .filter((r) => r.status === "pending")

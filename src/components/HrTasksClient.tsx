@@ -190,7 +190,7 @@ export default function HrTasksClient({
                 <option value="">Select employee / leave type…</option>
                 {balances.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.employee_name} — {b.leave_type_name} {b.year} (used{" "}
+                    {b.employee_name} ({b.employee_code}) — {b.leave_type_name} {b.year} (used{" "}
                     {Number(b.used_days)}/{Number(b.entitled_days) + Number(b.carried_over_days)})
                   </option>
                 ))}

@@ -389,8 +389,9 @@ export default function AttendanceApprovals({
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-sm font-semibold text-foreground">
                       {r.employee_name}
+                      <span className="ml-1 text-[10px] text-muted">{r.employee_code}</span>
                     </p>
-                    <span className="text-xs text-muted">{r.department ?? "—"}</span>
+                    <span className="text-xs text-muted">{r.department ?? "â€”"}</span>
                     <StatusPill status="pending" />
                   </div>
                   <p className="mt-1.5 text-sm text-slate-600">
@@ -460,6 +461,7 @@ export default function AttendanceApprovals({
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-sm font-semibold text-foreground">
                       {r.employee_name}
+                      <span className="ml-1 text-[10px] text-muted">{r.employee_code}</span>
                     </p>
                     <StatusPill status={r.status} />
                   </div>

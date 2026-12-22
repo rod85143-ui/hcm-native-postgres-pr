@@ -425,6 +425,7 @@ export default function AttendanceClient({
                         </td>
                         <td className="whitespace-nowrap px-5 py-3 font-medium text-foreground">
                           {r.employee_name}
+                          <span className="block text-[10px] text-muted">{r.employee_code}</span>
                         </td>
                         <td className="whitespace-nowrap px-5 py-3 text-slate-600">
                           {r.department ?? "—"}

@@ -47,14 +47,14 @@ export default function ApprovalsInbox({
     ...leave.map((r) => ({
       key: `leave-${r.id}`,
       kind: "leave" as const,
-      title: `${r.employee_name} · ${r.leave_type_name} leave`,
+      title: `${r.employee_name} (${r.employee_code}) · ${r.leave_type_name} leave`,
       detail: `${fmtDay(r.start_date)} → ${fmtDay(r.end_date)} · ${Number(r.days_requested)} day(s)${r.reason ? ` · ${r.reason}` : ""}`,
       date: r.created_at,
     })),
     ...attendance.map((r) => ({
       key: `att-${r.id}`,
       kind: "attendance" as const,
-      title: `${r.employee_name} · attendance regularisation`,
+      title: `${r.employee_name} (${r.employee_code}) · attendance regularisation`,
       detail: `${fmtDay(r.work_date)} · ${(r.current_status ?? "unknown").replace(/_/g, " ")} → ${r.requested_status.replace(/_/g, " ")}${r.reason ? ` · ${r.reason}` : ""}`,
       date: r.created_at,
     })),
