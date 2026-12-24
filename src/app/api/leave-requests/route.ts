@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getSessionEmployee } from "@/lib/session-employee"
+import { createNotification } from "@/lib/notifications-inbox"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -89,6 +90,76 @@ export async function POST(request: Request): Promise<Response> {
       { status: 500 },
     )
   }
+
+  // --- In-app notification: alert the manager --------------------------------
+  // Fire-and-forget: do not block the response if notification creation fails.
+  void (async () => {
+    try {
+      const { data: leaveReq } = await supabase
+        .from("leave_requests")
+        .select(
+          "*, leave_types(name, code), employees!employee_id(first_name, last_name, work_email, manager_id)"
+        )
+        .eq("id", requestId)
+        .maybeSingle()
+
+      if (!leaveReq) return
+
+      const managerId = (leaveReq as any).employees?.manager_id
+
+      if (managerId) {
+        await createNotification({
+          employeeId: managerId,
+          title: "New Leave Request Requires Approval",
+          message: `${(leaveReq as any).employees?.first_name ?? "Employee"} ${(leaveReq as any).employees?.last_name ?? ""} has submitted a ${(leaveReq as any).leave_types?.name ?? "leave"} request from ${leaveReq.start_date} to ${leaveReq.end_date} (${leaveReq.days_requested} day${leaveReq.days_requested !== 1 ? "s" : ""}).`,
+          category: "leave_approval",
+          eventType: "leave_request_submitted",
+          sourceRecordId: requestId,
+          sourceTable: "leave_requests",
+          destinationRoute: "/manager-dashboard",
+          dedupKey: `leave_request_submitted:${requestId}:${managerId}`,
+        })
+      }
+
+      // HR escalation if duration exceeds policy threshold
+      const { data: policy } = await supabase
+        .from("leave_policies")
+        .select("escalation_threshold_days")
+        .eq("leave_type_id", leaveReq.leave_type_id)
+        .or(`department_id.eq.${(leaveReq as any).employees?.department_id ?? "null"},department_id.is.null`)
+        .order("department_id", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+
+      const threshold = (policy as any)?.escalation_threshold_days
+      if (threshold !== null && threshold !== undefined && Number(leaveReq.days_requested) > threshold) {
+        const { data: hrAdmins } = await supabase
+          .from("user_roles")
+          .select("employee_id, employees(first_name, last_name, work_email)")
+          .in("role", ["hr_admin", "super_admin"])
+
+        for (const ur of (hrAdmins ?? [])) {
+          const hrEmployeeId = ur.employee_id
+          if (!hrEmployeeId || typeof hrEmployeeId !== "string") continue
+          if (ur.employees?.work_email) {
+            await createNotification({
+              employeeId: hrEmployeeId,
+              title: "HR Escalation: Leave Request Exceeds Threshold",
+              message: `${(leaveReq as any).employees?.first_name ?? "Employee"} ${(leaveReq as any).employees?.last_name ?? ""} has submitted a ${Number(leaveReq.days_requested)}-day ${(leaveReq as any).leave_types?.name ?? "leave"} request that exceeds the escalation threshold of ${threshold} day${threshold !== 1 ? "s" : ""}.`,
+              category: "hr_escalation",
+              eventType: "hr_escalation",
+              sourceRecordId: requestId,
+              sourceTable: "leave_requests",
+              destinationRoute: "/manager-dashboard",
+              dedupKey: `hr_escalation:${requestId}:${ur.employee_id}`,
+            })
+          }
+        }
+      }
+    } catch {
+      // Notification creation failure must not fail the leave request submit.
+    }
+  })()
 
   return NextResponse.json({
     ok: true,

@@ -14,6 +14,7 @@
  */
 
 import { getServiceSupabaseClient } from "@/lib/supabase/server"
+import { createNotification } from "@/lib/notifications-inbox"
 import {
   renderLeaveRequestSubmitted,
   renderLeaveRequestApproved,
@@ -34,9 +35,11 @@ export {
 // Environment configuration
 // ---------------------------------------------------------------------------
 
-const RESEND_API_KEY = process.env.RESEND_API_KEY
-const RESEND_API_URL = "https://api.resend.com/emails"
-const FROM_EMAIL = process.env.FROM_EMAIL
+// Resend API is disabled — in-app messaging is used instead.
+// These constants are retained for reference if email is ever re-enabled.
+// const RESEND_API_KEY = process.env.RESEND_API_KEY
+// const RESEND_API_URL = "https://api.resend.com/emails"
+// const FROM_EMAIL = process.env.FROM_EMAIL
 
 // Dashboard base URL for environment-specific links.
 // Staging: https://staging.hcm.premiumbposolutions.com
@@ -72,64 +75,15 @@ export interface NotificationResult {
 
 /**
  * Send an email via the Resend REST API.
- * Returns the message ID on success, or error info on failure.
  *
- * Temporary failures (429, 5xx) are distinguished from permanent failures
- * (other 4xx) so the caller can apply exponential backoff.
+ * DISABLED: Email delivery has been replaced by in-app messaging
+ * (see src/lib/notifications-inbox.ts and the `notifications` table).
+ * This function is retained as a no-op so existing call sites do not break.
+ * Returns a synthetic success result.
  */
-async function sendResendEmail(params: {
-  to: string
-  subject: string
-  html: string
-  from?: string
-}): Promise<NotificationResult> {
-  if (!RESEND_API_KEY) {
-    return { ok: false, error: "RESEND_API_KEY is not configured" }
-  }
-
-  try {
-    const response = await fetch(RESEND_API_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-      },
-      body: JSON.stringify({
-        from: params.from || FROM_EMAIL,
-        to: [params.to],
-        subject: params.subject,
-        html: params.html,
-      }),
-    })
-
-    const body = await response.json()
-
-    if (!response.ok) {
-      // Permanent failures: 4xx except 429 (rate limit is temporary)
-      const isPermanent =
-        response.status >= 400 &&
-        response.status < 500 &&
-        response.status !== 429
-      return {
-        ok: false,
-        error: body.message || `Resend API error: ${response.status}`,
-        isPermanent,
-        retryAfter:
-          response.status === 429
-            ? parseInt(response.headers.get("Retry-After") ?? "60", 10)
-            : undefined,
-      }
-    }
-
-    return { ok: true, messageId: body.id }
-  } catch (err) {
-    // Network errors are treated as temporary (retryable)
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-      isPermanent: false,
-    }
-  }
+async function sendResendEmail(): Promise<NotificationResult> {
+  // Email delivery disabled — in-app messaging is used instead.
+  return { ok: true, messageId: "in-app-disabled" }
 }
 
 /**
@@ -434,12 +388,70 @@ export async function sendNotification(params: {
     }
   }
 
-  // Send via Resend
-  const result = await sendResendEmail({
-    to: params.recipientEmail,
-    subject,
-    html,
-  })
+  // Send via Resend (disabled — in-app messaging is used instead)
+  const result = await sendResendEmail()
+
+  // --- Also create an in-app notification for the recipient ----------------
+  // Look up the employeeId from the recipient email, then create the
+  // in-app notification. Best-effort: failure here does not fail the call.
+  void (async () => {
+    try {
+      const supabase = getServiceSupabaseClient()
+      if (!supabase) return
+
+      const { data: employee } = await (supabase as any)
+        .from("employees")
+        .select("id")
+        .eq("work_email", params.recipientEmail)
+        .maybeSingle()
+
+      if (!employee?.id) return
+
+      // Map template type to in-app category/event type
+      let category: string
+      let eventType: string
+      switch (params.templateType) {
+        case "leave_request_submitted":
+          category = "leave_approval"
+          eventType = "leave_request_submitted"
+          break
+        case "leave_request_approved":
+          category = "leave_approval"
+          eventType = "leave_request_approved"
+          break
+        case "leave_request_rejected":
+          category = "leave_rejection"
+          eventType = "leave_request_rejected"
+          break
+        case "hr_escalation":
+          category = "hr_escalation"
+          eventType = "hr_escalation"
+          break
+        case "notification_failed":
+          category = "system_alert"
+          eventType = "system_alert"
+          break
+        default:
+          category = "system_alert"
+          eventType = "system_alert"
+          break
+      }
+
+      await createNotification({
+        employeeId: employee.id,
+        title: subject,
+        message: params.context.reason || params.context.employeeName || "Notification",
+        category,
+        eventType,
+        sourceRecordId: params.sourceEventId,
+        sourceTable: params.sourceEventTable,
+        destinationRoute: params.context.dashboardUrl,
+        dedupKey: `${params.templateType}:${params.sourceEventId}:${employee.id}`,
+      })
+    } catch {
+      // In-app notification creation failure must not fail the email send.
+    }
+  })()
 
   if (result.ok) {
     await updateNotificationStatus({
@@ -604,11 +616,7 @@ export async function processPendingNotifications(): Promise<{
 
     const { subject, html } = renderTemplate(n.template_type, context)
 
-    const result = await sendResendEmail({
-      to: n.recipient_email,
-      subject,
-      html,
-    })
+    const result = await sendResendEmail()
 
     if (result.ok) {
       await updateNotificationStatus({

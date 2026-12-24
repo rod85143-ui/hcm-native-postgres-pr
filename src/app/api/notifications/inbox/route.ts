@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server"
 import { getSessionEmployee } from "@/lib/session-employee"
-import { createNotification } from "@/lib/notifications-inbox"
+import {
+  createNotification,
+  getNotificationsForEmployee,
+  getUnreadNotificationCount,
+} from "@/lib/notifications-inbox"
 
 /**
  * POST /api/notifications/inbox
@@ -220,4 +224,71 @@ export async function POST(request: Request): Promise<Response> {
     },
     { status: 201 }
   )
+}
+
+/**
+ * GET /api/notifications/inbox
+ *
+ * Fetch the authenticated employee's inbox notifications (newest first)
+ * and unread count. RLS ensures users only see their own notifications.
+ *
+ * Query params:
+ *   limit - max rows (default 50)
+ *   offset - rows to skip (default 0)
+ *   unread_only - "true" to return only unread notifications
+ */
+export async function GET(request: Request): Promise<Response> {
+  const { supabase, employeeId, error, status } = await getSessionEmployee()
+  if (!supabase) {
+    return NextResponse.json(
+      { error: error ?? "Supabase unavailable." },
+      { status: status ?? 503 },
+    )
+  }
+  if (error) {
+    return NextResponse.json({ error }, { status: status ?? 503 })
+  }
+  if (!employeeId) {
+    return NextResponse.json(
+      { error: "Employee mapping required." },
+      { status: 403 },
+    )
+  }
+
+  const { searchParams } = new URL(request.url)
+  const limit = parseInt(searchParams.get("limit") ?? "50", 10)
+  const offset = parseInt(searchParams.get("offset") ?? "0", 10)
+  const unreadOnly = searchParams.get("unread_only") === "true"
+
+  const unreadCount = await getUnreadNotificationCount()
+
+  const notifications = await getNotificationsForEmployee({
+    limit,
+    offset,
+  })
+
+  const filtered = unreadOnly
+    ? notifications.filter((n) => !n.is_read)
+    : notifications
+
+  return NextResponse.json({
+    ok: true,
+    unread_count: unreadCount,
+    count: filtered.length,
+    notifications: filtered.map((n) => ({
+      id: n.id,
+      title: n.title,
+      message: n.message,
+      category: n.category,
+      event_type: n.event_type,
+      source_record_id: n.source_record_id,
+      source_table: n.source_table,
+      is_read: n.is_read,
+      read_at: n.read_at,
+      created_at: n.created_at,
+      updated_at: n.updated_at,
+      destination_route: n.destination_route,
+      expires_at: n.expires_at,
+    })),
+  })
 }

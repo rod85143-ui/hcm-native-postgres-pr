@@ -19,6 +19,7 @@ import {
 import { Avatar } from "@/components/Avatar"
 import { cn } from "@/lib/cn"
 import LogoutButton from "@/components/LogoutButton"
+import MessageBox from "@/components/MessageBox"
 
 type MobileNavItem = {
   href: string
@@ -123,7 +124,12 @@ function TopBarContent({
               </span>
             </Link>
           )}
-          {user && <LogoutButton />}
+          {user && (
+            <>
+              <MessageBox />
+              <LogoutButton />
+            </>
+          )}
         </div>
       </div>
 

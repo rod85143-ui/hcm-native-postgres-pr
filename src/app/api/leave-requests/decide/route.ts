@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { getSessionEmployee } from "@/lib/session-employee"
 import { canDecideForEmployee } from "@/lib/authorization"
+import { createNotification } from "@/lib/notifications-inbox"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -82,6 +83,36 @@ export async function POST(request: Request): Promise<Response> {
       { status: 500 },
     )
   }
+
+  // --- In-app notification: inform the requester of the decision -------------
+  // Fire-and-forget: do not block the response if notification creation fails.
+  void (async () => {
+    try {
+      const isApproved = decision === "approved"
+      const category = isApproved ? "leave_approval" : "leave_rejection"
+      const eventType = isApproved ? "leave_request_approved" : "leave_request_rejected"
+      const title = isApproved
+        ? "Leave Request Approved"
+        : "Leave Request Not Approved"
+      const message = isApproved
+        ? `Your ${row.leave_types?.name ?? "leave"} request from ${row.start_date} to ${row.end_date} (${row.days_requested} day${row.days_requested !== 1 ? "s" : ""}) has been approved.`
+        : `Your ${row.leave_types?.name ?? "leave"} request from ${row.start_date} to ${row.end_date} (${row.days_requested} day${row.days_requested !== 1 ? "s" : ""}) could not be approved at this time.`
+
+      await createNotification({
+        employeeId: row.employee_id,
+        title,
+        message,
+        category,
+        eventType,
+        sourceRecordId: id,
+        sourceTable: "leave_requests",
+        destinationRoute: "/leave",
+        dedupKey: `${eventType}:${id}:${row.employee_id}`,
+      })
+    } catch {
+      // Notification creation failure must not fail the leave decision.
+    }
+  })()
 
   return NextResponse.json({
     ok: true,
