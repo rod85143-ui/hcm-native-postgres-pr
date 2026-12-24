@@ -90,7 +90,7 @@ grant execute on function public.can_decide_for(uuid) to authenticated, service_
 grant execute on function public.is_org_full_access() to authenticated, service_role;
 
 -- Employees: heads/chiefs gain full profile-row read (confidential stays scoped).
-drop policy "employees_select_authenticated" on public.employees;
+drop policy if exists "employees_select_authenticated" on public.employees;
 create policy "employees_select_authenticated"
   on public.employees for select
   to authenticated
@@ -105,14 +105,14 @@ create policy "employees_select_authenticated"
   );
 
 -- Decide policies now delegate to can_decide_for (no self-decision for anyone).
-drop policy "attendance_adjustments_update_decider" on public.attendance_adjustments;
+drop policy if exists "attendance_adjustments_update_decider" on public.attendance_adjustments;
 create policy "attendance_adjustments_update_decider"
   on public.attendance_adjustments for update
   to authenticated
   using (public.can_decide_for(employee_id))
   with check (public.can_decide_for(employee_id));
 
-drop policy "leave_requests_update_decider" on public.leave_requests;
+drop policy if exists "leave_requests_update_decider" on public.leave_requests;
 create policy "leave_requests_update_decider"
   on public.leave_requests for update
   to authenticated

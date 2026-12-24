@@ -32,10 +32,12 @@ create trigger trg_leave_settings_set_updated_at
 alter table public.leave_settings enable row level security;
 
 -- Readable by all authenticated; writable by HR only.
+drop policy if exists "leave_settings_select_authenticated" on public.leave_settings;
 create policy "leave_settings_select_authenticated"
   on public.leave_settings for select
   to authenticated using (true);
 
+drop policy if exists "leave_settings_write_hr_admin" on public.leave_settings;
 create policy "leave_settings_write_hr_admin"
   on public.leave_settings for all
   to authenticated

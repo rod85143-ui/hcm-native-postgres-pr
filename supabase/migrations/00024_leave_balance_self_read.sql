@@ -10,6 +10,7 @@
 -- leave_balances rows where employee_id = jwt_employee_id().
 -- =============================================================================
 
+drop policy if exists "leave_balances_select_self" on public.leave_balances;
 create policy "leave_balances_select_self"
   on public.leave_balances for select
   to authenticated

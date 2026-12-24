@@ -49,11 +49,13 @@ on conflict do nothing;
 
 alter table public.shift_definitions enable row level security;
 
+drop policy if exists "shift_definitions_select_scoped" on public.shift_definitions;
 create policy "shift_definitions_select_scoped"
   on public.shift_definitions for select
   to authenticated
   using (public.is_reporting_line(employee_id) or public.is_hr_admin());
 
+drop policy if exists "shift_definitions_write_hr_admin" on public.shift_definitions;
 create policy "shift_definitions_write_hr_admin"
   on public.shift_definitions for all
   to authenticated
@@ -104,17 +106,20 @@ create trigger trg_audit_attendance_exceptions
 
 alter table public.attendance_exceptions enable row level security;
 
+drop policy if exists "attendance_exceptions_select_scoped" on public.attendance_exceptions;
 create policy "attendance_exceptions_select_scoped"
   on public.attendance_exceptions for select
   to authenticated
   using (public.is_reporting_line(employee_id) or public.is_hr_admin());
 
+drop policy if exists "attendance_exceptions_insert_hr_admin" on public.attendance_exceptions;
 create policy "attendance_exceptions_insert_hr_admin"
   on public.attendance_exceptions for insert
   to authenticated
   using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
+drop policy if exists "attendance_exceptions_update_resolve" on public.attendance_exceptions;
 create policy "attendance_exceptions_update_resolve"
   on public.attendance_exceptions for update
   to authenticated
@@ -127,6 +132,7 @@ create policy "attendance_exceptions_update_resolve"
     or (public.is_reporting_line(employee_id) and not resolved)
   );
 
+drop policy if exists "attendance_exceptions_delete_hr_admin" on public.attendance_exceptions;
 create policy "attendance_exceptions_delete_hr_admin"
   on public.attendance_exceptions for delete
   to authenticated using (public.is_hr_admin());

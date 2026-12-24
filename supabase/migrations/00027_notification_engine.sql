@@ -105,23 +105,27 @@ alter table public.notification_log enable row level security;
 alter table public.notification_delivery enable row level security;
 
 -- HR admins and super admins can read all notification logs/deliveries
+drop policy if exists "notification_log_select_hr_admin" on public.notification_log;
 create policy "notification_log_select_hr_admin"
   on public.notification_log for select
   to authenticated
   using (public.is_hr_admin());
 
+drop policy if exists "notification_delivery_select_hr_admin" on public.notification_delivery;
 create policy "notification_delivery_select_hr_admin"
   on public.notification_delivery for select
   to authenticated
   using (public.is_hr_admin());
 
 -- Service role can write (used by API routes and webhook handlers)
+drop policy if exists "notification_log_write_service" on public.notification_log;
 create policy "notification_log_write_service"
   on public.notification_log for all
   to authenticated
   using (public.is_hr_admin())
   with check (public.is_hr_admin());
 
+drop policy if exists "notification_delivery_write_service" on public.notification_delivery;
 create policy "notification_delivery_write_service"
   on public.notification_delivery for all
   to authenticated

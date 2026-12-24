@@ -22,6 +22,7 @@ alter table public.audit_logs force row level security;
 
 -- Only HR admins may read the audit trail; writes happen exclusively via the
 -- SECURITY DEFINER trigger.
+drop policy if exists "audit_logs_select_hr_admin" on public.audit_logs;
 create policy "audit_logs_select_hr_admin"
   on public.audit_logs for select
   to authenticated

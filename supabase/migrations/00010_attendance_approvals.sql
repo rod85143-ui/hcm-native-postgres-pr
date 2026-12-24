@@ -43,12 +43,14 @@ create unique index attendance_adjustments_one_pending
 alter table public.attendance_adjustments enable row level security;
 
 -- Read: self + reporting line + HR (same scope as attendance_daily).
+drop policy if exists "attendance_adjustments_select_scoped" on public.attendance_adjustments;
 create policy "attendance_adjustments_select_scoped"
   on public.attendance_adjustments for select
   to authenticated
   using (public.is_reporting_line(employee_id));
 
 -- Employees request regularisation for themselves only.
+drop policy if exists "attendance_adjustments_insert_self" on public.attendance_adjustments;
 create policy "attendance_adjustments_insert_self"
   on public.attendance_adjustments for insert
   to authenticated
@@ -56,6 +58,7 @@ create policy "attendance_adjustments_insert_self"
 
 -- Decisions: HR admin, or anyone in the reporting line EXCEPT the requester
 -- (you cannot approve your own regularisation).
+drop policy if exists "attendance_adjustments_update_decider" on public.attendance_adjustments;
 create policy "attendance_adjustments_update_decider"
   on public.attendance_adjustments for update
   to authenticated
@@ -74,6 +77,7 @@ create policy "attendance_adjustments_update_decider"
     )
   );
 
+drop policy if exists "attendance_adjustments_delete_hr_admin" on public.attendance_adjustments;
 create policy "attendance_adjustments_delete_hr_admin"
   on public.attendance_adjustments for delete
   to authenticated using (public.is_hr_admin());

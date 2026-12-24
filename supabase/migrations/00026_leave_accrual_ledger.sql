@@ -49,12 +49,14 @@ create index if not exists leave_accrual_ledger_employee_month_idx
 alter table public.leave_accrual_ledger enable row level security;
 
 -- Employees can see their own ledger entries.
+drop policy if exists "leave_accrual_ledger_select_own" on public.leave_accrual_ledger;
 create policy "leave_accrual_ledger_select_own"
   on public.leave_accrual_ledger for select
   to authenticated
   using (employee_id = public.jwt_employee_id());
 
 -- HR admins and super admins can see all entries.
+drop policy if exists "leave_accrual_ledger_select_hr_admin" on public.leave_accrual_ledger;
 create policy "leave_accrual_ledger_select_hr_admin"
   on public.leave_accrual_ledger for select
   to authenticated
@@ -62,16 +64,19 @@ create policy "leave_accrual_ledger_select_hr_admin"
 
 -- No direct insert/update/delete by application roles; the ETL service
 -- connection (service role) writes via the accrual workflow.
+drop policy if exists "leave_accrual_ledger_insert_service" on public.leave_accrual_ledger;
 create policy "leave_accrual_ledger_insert_service"
   on public.leave_accrual_ledger for insert
   to authenticated
   with check (public.is_hr_admin());
 
+drop policy if exists "leave_accrual_ledger_update_service" on public.leave_accrual_ledger;
 create policy "leave_accrual_ledger_update_service"
   on public.leave_accrual_ledger for update
   to authenticated
   using (public.is_hr_admin());
 
+drop policy if exists "leave_accrual_ledger_delete_service" on public.leave_accrual_ledger;
 create policy "leave_accrual_ledger_delete_service"
   on public.leave_accrual_ledger for delete
   to authenticated

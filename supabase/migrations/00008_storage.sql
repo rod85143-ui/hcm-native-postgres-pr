@@ -22,6 +22,7 @@ on conflict (id) do update
 
 -- Storage object names are relative to the employee-documents bucket.
 -- Read: owner (<own employee_id>/...) or hr_admin.
+drop policy if exists "storage_employee_docs_select_owner_or_hr" on storage.objects;
 create policy "storage_employee_docs_select_owner_or_hr"
   on storage.objects for select
   to authenticated
@@ -34,6 +35,7 @@ create policy "storage_employee_docs_select_owner_or_hr"
   );
 
 -- Upload: owner path or hr_admin.
+drop policy if exists "storage_employee_docs_insert_owner_or_hr" on storage.objects;
 create policy "storage_employee_docs_insert_owner_or_hr"
   on storage.objects for insert
   to authenticated
@@ -46,11 +48,13 @@ create policy "storage_employee_docs_insert_owner_or_hr"
   );
 
 -- Update / delete: hr_admin only.
+drop policy if exists "storage_employee_docs_update_hr" on storage.objects;
 create policy "storage_employee_docs_update_hr"
   on storage.objects for update
   to authenticated
   using (bucket_id = 'employee-documents' and public.is_hr_admin());
 
+drop policy if exists "storage_employee_docs_delete_hr" on storage.objects;
 create policy "storage_employee_docs_delete_hr"
   on storage.objects for delete
   to authenticated

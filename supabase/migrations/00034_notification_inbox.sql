@@ -83,6 +83,7 @@ create index if not exists notifications_expires_at_idx
 alter table public.notifications enable row level security;
 
 -- Employees can read their own notifications.
+drop policy if exists "notifications_select_own" on public.notifications;
 create policy "notifications_select_own"
   on public.notifications for select
   to authenticated
@@ -91,6 +92,7 @@ create policy "notifications_select_own"
 -- Employees can update their own read/unread status (is_read, read_at only).
 -- RLS USING ensures the user only sees their own rows; WITH CHECK ensures
 -- updates keep the row owned by the same employee.
+drop policy if exists "notifications_update_own_read_status" on public.notifications;
 create policy "notifications_update_own_read_status"
   on public.notifications for update
   to authenticated
@@ -100,12 +102,14 @@ create policy "notifications_update_own_read_status"
 -- Service-role (server-side) can insert notifications.
 -- No authenticated-user INSERT policy: notifications are created only
 -- server-side via the data access layer.
+drop policy if exists "notifications_insert_service" on public.notifications;
 create policy "notifications_insert_service"
   on public.notifications for insert
   to service_role
   with check (true);
 
 -- Service-role can update any notification (for server-side read marking, expiry, etc.)
+drop policy if exists "notifications_update_service" on public.notifications;
 create policy "notifications_update_service"
   on public.notifications for update
   to service_role
@@ -113,6 +117,7 @@ create policy "notifications_update_service"
   with check (true);
 
 -- Service-role can delete notifications (cleanup, expiry)
+drop policy if exists "notifications_delete_service" on public.notifications;
 create policy "notifications_delete_service"
   on public.notifications for delete
   to service_role
