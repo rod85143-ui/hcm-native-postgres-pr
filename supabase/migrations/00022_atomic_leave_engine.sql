@@ -61,7 +61,8 @@ security definer
 set search_path = pg_catalog, public
 as $$
   select coalesce(
-    (select value::int[] from public.leave_settings where key = 'weekend_days'),
+    (select array_agg(elem::int)
+     from jsonb_array_elements_text((select value from public.leave_settings where key = 'weekend_days')) as elem),
     '{6,7}'::int[]
   );
 $$;
