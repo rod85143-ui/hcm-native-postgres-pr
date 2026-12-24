@@ -21,15 +21,32 @@ as $$
 declare
   claims          jsonb;
   v_user_email    text;
+  v_user_id       uuid;
   v_employee      record;
   v_role          public.app_role;
   v_employee_id  text;
   v_department_id text;
 begin
-  -- Only trust the verified email from the identity provider.
-  v_user_email := event -> 'user_metadata' ->> 'email';
-  if v_user_email is null or v_user_email = '' then
+  -- Read the verified email from auth.users (NOT user_metadata, which is
+  -- client-mutable via supabase.auth.updateUser and can be spoofed to
+  -- impersonate another employee's email).
+  v_user_id := (event ->> 'user_id')::uuid;
+
+  select u.email
+    into v_user_email
+    from auth.users u
+   where u.id = v_user_id
+     and u.email is not null
+     and u.email <> '';
+
+  -- Fall back to the identity-provider email claim only if the users row is
+  -- unavailable (e.g. pre-signup identities). Never trust user_metadata.email.
+  if v_user_email is null then
     v_user_email := event ->> 'email';
+  end if;
+
+  if v_user_email is null or v_user_email = '' then
+    return event;
   end if;
 
   select e.id, e.department_id
