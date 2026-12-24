@@ -206,7 +206,7 @@ begin
   v_available_days := v_balance.entitled_days + v_balance.carried_over_days - v_balance.used_days - v_balance.pending_days;
 
   if v_days_requested > v_available_days then
-    raise exception 'Insufficient leave balance. Available: ' || v_available_days || ' days, Requested: ' || v_days_requested || ' days'
+    raise exception 'Insufficient leave balance. Available: ' || v_available_days::text || ' days, Requested: ' || v_days_requested::text || ' days'
       using errcode = '55000';
   end if;
 

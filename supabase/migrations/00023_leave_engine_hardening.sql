@@ -195,16 +195,16 @@ begin
 
   -- Validate that the pending reservation covers the requested days
   if v_balance.pending_days < v_days then
-    raise exception 'Insufficient pending reservation. Pending: ' || v_balance.pending_days ||
-      ', Required: ' || v_days
+    raise exception 'Insufficient pending reservation. Pending: ' || v_balance.pending_days::text ||
+      ', Required: ' || v_days::text
       using errcode = '55000';
   end if;
 
   -- Validate that moving pending -> used does not exceed entitlement
   if v_balance.used_days + v_days > v_balance.entitled_days + v_balance.carried_over_days then
     raise exception 'Approval would exceed entitlement. Entitled+Carried: ' ||
-      (v_balance.entitled_days + v_balance.carried_over_days) ||
-      ', Used+Requested: ' || (v_balance.used_days + v_days)
+      (v_balance.entitled_days + v_balance.carried_over_days)::text ||
+      ', Used+Requested: ' || (v_balance.used_days + v_days)::text
       using errcode = '55000';
   end if;
 
