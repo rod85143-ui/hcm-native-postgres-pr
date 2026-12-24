@@ -1,16 +1,16 @@
 # Leave Accrual Reconciliation Report — 2026-12
-Mode: DRY RUN
-Generated: 2026-12-18T22:51:15.371891
+Mode: LIVE
+Generated: 2026-12-23T03:51:57.855520
 
 ## Summary
-- Eligible employees evaluated: 30
-- Credits applied: 0
-- Skipped (already accrued): 84
-- Skipped (probation): 2
+- Eligible employees evaluated: 1
+- Credits applied: 3
+- Skipped (already accrued): 0
+- Skipped (probation): 0
 - Skipped (not yet hired): 0
 - Skipped (zero accrual rate): 0
 - Failed: 0
-- Total records processed: 86
+- Total records processed: 3
 
 ## Business Rules Applied
 - Accrual rate sourced from leave_types.accrual_rate_days_per_month

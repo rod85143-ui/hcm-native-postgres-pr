@@ -262,10 +262,11 @@ class AccrualConcurrencyTests(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(balance_calls), 1)
 
-        # The UPSERT params should include (employee_id, leave_type_id, year, accrued_days)
+        # The UPSERT params should include (employee_id, leave_type_id, year,
+        # accrued_days, annual_cap, annual_cap)
         params = balance_calls[0][2]
         self.assertIsNotNone(params)
-        self.assertEqual(len(params), 4)  # employee_id, leave_type_id, year, accrued
+        self.assertEqual(len(params), 6)  # employee_id, leave_type_id, year, accrued, annual_cap x2
 
     def test_dry_run_does_not_modify_database_records(self):
         """D8: Dry-run does not call INSERT or UPDATE."""

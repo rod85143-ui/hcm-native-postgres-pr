@@ -222,8 +222,9 @@ def run_attendance_ingestion(
         stats["raw_quarantined"] = len(quarantine)
 
         # --- Load raw punches ----------------------------------------------
+        punch_id_map: dict[tuple[str, str, str, str], str] = {}
         if not dry_run:
-            skipped = loader.load_raw_punches(
+            skipped, punch_id_map = loader.load_raw_punches(
                 clean_punches, employee_code_to_id
             )
             stats["raw_skipped_unknown"] = skipped
@@ -231,7 +232,10 @@ def run_attendance_ingestion(
 
         # --- Pair into daily records ---------------------------------------
         daily_records = pair_punches_into_daily(
-            clean_punches, employee_id_to_code
+            clean_punches,
+            employee_id_to_code,
+            shift_policy=shift_policy,
+            punch_id_map=punch_id_map,
         )
         stats["daily_records"] = len(daily_records)
 

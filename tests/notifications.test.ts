@@ -28,6 +28,14 @@ let maybeSingleResult: { data: Array<{ id: string; [key: string]: unknown }> | n
   error: null,
 }
 
+// Track Supabase update() calls (for claimed_at verification)
+let capturedUpdates: Array<Record<string, unknown>> = []
+// Data returned by non-maybeSingle chain queries (e.g. getPendingNotifications)
+let chainNodeData: unknown = null
+let chainNodeError: unknown = null
+// Table-specific maybeSingle data (for escalation-threshold tests)
+let mockTableData: Record<string, unknown> = {}
+
 const mockMaybeSingle = vi.fn(() => maybeSingleResult)
 
 // A generic Supabase query-chain node. Every method returns another chain node,
@@ -51,28 +59,53 @@ interface SupabaseChain {
   maybeSingle: () => { data: Array<{ id: string; [key: string]: unknown }> | null; error: null }
 }
 
-const chainNode = (): SupabaseChain => ({
-  select: () => chainNode(),
-  insert: () => chainNode(),
-  update: () => chainNode(),
-  eq: () => chainNode(),
-  order: () => chainNode(),
-  limit: () => chainNode(),
-  lt: () => chainNode(),
-  gt: () => chainNode(),
-  lte: () => chainNode(),
-  gte: () => chainNode(),
-  or: () => chainNode(),
-  in: () => chainNode(),
-  maybeSingle: mockMaybeSingle,
-})
+const chainNode = (): any => {
+  const node: any = {
+    select: () => node,
+    insert: () => node,
+    update: (updates?: Record<string, unknown>) => {
+      if (updates) capturedUpdates.push(updates)
+      return node
+    },
+    eq: () => node,
+    order: () => node,
+    limit: () => node,
+    lt: () => node,
+    gt: () => node,
+    lte: () => node,
+    gte: () => node,
+    or: () => node,
+    in: () => node,
+    maybeSingle: mockMaybeSingle,
+    data: chainNodeData,
+    error: chainNodeError,
+  }
+  return node
+}
 
 const mockSupabase = {
-  from: () => chainNode(),
+  from: (table: string) => {
+    const node = chainNode()
+    const tableData = mockTableData[table]
+    if (tableData !== undefined) {
+      node.maybeSingle = () => ({ data: tableData, error: null })
+    }
+    return node
+  },
 }
 
 vi.mock("@/lib/supabase/server", () => ({
   getServiceSupabaseClient: () => mockSupabase,
+}))
+
+// Mock NextResponse for webhook route handler tests
+const mockJson = vi.fn((body: unknown, init?: { status?: number }) => ({
+  body,
+  status: init?.status ?? 200,
+}))
+
+vi.mock("next/server", () => ({
+  NextResponse: { json: mockJson },
 }))
 
 // Import after mocks are registered (vi.mock is hoisted)
@@ -82,6 +115,7 @@ import {
   notifyLeaveRejected,
   notifyHrEscalation,
   notifyDeliveryFailure,
+  processPendingNotifications,
   renderLeaveRequestSubmitted,
   renderLeaveRequestApproved,
   renderLeaveRequestRejected,
@@ -100,6 +134,8 @@ const baseContext = {
   dashboardUrl: "https://staging.hcm.premiumbposolutions.com/leave",
 }
 
+const TEST_WEBHOOK_SECRET = "test-supabase-webhook-secret"
+
 function newFetchResponse(status: number, body: unknown, headers?: Record<string, string>) {
   return new Response(JSON.stringify(body), { status, headers })
 }
@@ -110,6 +146,11 @@ beforeEach(() => {
   mockMaybeSingle.mockImplementation(() => maybeSingleResult)
   mockFetch.mockReset()
   maybeSingleResult = { data: [{ id: "mock-notification-id" }], error: null }
+  capturedUpdates = []
+  chainNodeData = null
+  chainNodeError = null
+  mockTableData = {}
+  process.env.NOTIFICATION_WEBHOOK_SECRET = TEST_WEBHOOK_SECRET
 })
 
 afterEach(() => {
@@ -221,7 +262,7 @@ describe("Leave Request Submission Notification", () => {
     const callArgs = mockFetch.mock.calls[0]
     expect(callArgs[0]).toBe("https://api.resend.com/emails")
     const body = JSON.parse(callArgs[1].body as string)
-    expect(body.from).toBe("notifications@premiumbposolutions.com")
+    expect(body.from).toBe("onboarding@resend.dev")
     expect(body.to).toEqual(["sana.malik@premiumbposolutions.com"])
     expect(body.subject).toContain("Leave Request Submitted")
     expect(body.html).toContain("Noor Hassan Shah")
@@ -771,6 +812,236 @@ describe("Transaction safety", () => {
     // reversing the (hypothetical) leave transaction.
     expect(result.ok).toBe(false)
     expect(result.error).toBeDefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Integration: manager notification timing
+// ---------------------------------------------------------------------------
+
+describe("Manager notification timing", () => {
+  it("completes webhook-to-Resend send within a bounded time", async () => {
+    mockFetch.mockResolvedValue(
+      newFetchResponse(200, { id: "resend_msg_timing" })
+    )
+
+    const start = performance.now()
+    const result = await notifyLeaveSubmitted({
+      requestId: "req_timing_001",
+      employeeName: "Noor Hassan Shah",
+      employeeEmail: "noor.shah@premiumbposolutions.com",
+      leaveType: "AL",
+      leaveTypeName: "Annual Leave",
+      startDate: "2026-12-15",
+      endDate: "2026-12-17",
+      daysRequested: 3,
+      reason: "Medical appointment",
+      managerEmail: "sana.malik@premiumbposolutions.com",
+    })
+    const elapsedMs = performance.now() - start
+
+    expect(result.ok).toBe(true)
+    expect(elapsedMs).toBeLessThan(500) // mocked path should complete well under 500ms
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Integration: claimed_at cleanup
+// ---------------------------------------------------------------------------
+
+describe("Claimed_at cleanup", () => {
+  it("clears claimed_at after successful processing in processPendingNotifications", async () => {
+    const now = new Date()
+    const past = new Date(now.getTime() - 60000).toISOString()
+
+    // One pending notification eligible for processing
+    chainNodeData = [
+      {
+        id: "claim-test-1",
+        status: "pending",
+        retry_count: 0,
+        max_retries: 5,
+        next_retry_at: past,
+        source_event_table: "leave_requests",
+        source_event_id: "req_claim_1",
+        recipient_email: "mgr@test.com",
+        recipient_role: "manager",
+        template_type: "leave_request_submitted",
+      },
+    ]
+
+    mockFetch.mockResolvedValueOnce(newFetchResponse(200, { id: "resend_claim_1" }))
+
+    const result = await processPendingNotifications()
+
+    expect(result.sent).toBe(1)
+
+    // Find the status update that marks the notification as sent
+    const sentUpdate = capturedUpdates.find((u) => u.status === "sent")
+    expect(sentUpdate).toBeDefined()
+    // claimed_at must be cleared (null) so the row can be re-claimed later
+    expect(sentUpdate!.claimed_at).toBeNull()
+  })
+
+  it("clears claimed_at when a notification enters dead_letter", async () => {
+    const now = new Date()
+    const past = new Date(now.getTime() - 60000).toISOString()
+
+    chainNodeData = [
+      {
+        id: "claim-dlq-1",
+        status: "failed",
+        retry_count: 5,
+        max_retries: 5,
+        next_retry_at: past,
+        source_event_table: "leave_requests",
+        source_event_id: "req_dlq_1",
+        recipient_email: "mgr@test.com",
+        recipient_role: "manager",
+        template_type: "leave_request_submitted",
+        error_message: "Persistent failure",
+      },
+    ]
+
+    // Resend always fails (no mock -> network error) so it exhausts retries
+    mockFetch.mockRejectedValue(new Error("Network error"))
+
+    const result = await processPendingNotifications()
+
+    expect(result.deadLetter).toBe(1)
+
+    const deadLetterUpdate = capturedUpdates.find((u) => u.status === "dead_letter")
+    expect(deadLetterUpdate).toBeDefined()
+    expect(deadLetterUpdate!.claimed_at).toBeNull()
+    expect(deadLetterUpdate!.next_retry_at).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Integration: HR escalation threshold (no escalation below threshold)
+// ---------------------------------------------------------------------------
+
+describe("HR escalation threshold", () => {
+  it("does not escalate when days requested is at or below threshold", async () => {
+    // Policy: escalation threshold = 5 days
+    mockTableData["leave_policies"] = { escalation_threshold_days: 5 }
+
+    // Manager exists (self-join nested format)
+    mockTableData["employees"] = {
+      manager: {
+        first_name: "Sana",
+        last_name: "Malik",
+        work_email: "sana.malik@premiumbposolutions.com",
+      },
+    }
+
+    // Leave request: 3 days (below 5-day threshold)
+    mockTableData["leave_requests"] = {
+      id: "req_no_esc",
+      employee_id: "emp-1",
+      leave_type_id: "lt-1",
+      start_date: "2026-12-15",
+      end_date: "2026-12-17",
+      days_requested: 3,
+      status: "pending",
+      reason: "Short leave",
+      decided_by: null,
+      decided_at: null,
+    }
+    mockTableData["leave_types"] = { id: "lt-1", name: "Annual Leave", code: "AL" }
+
+    mockFetch.mockResolvedValueOnce(newFetchResponse(200, { id: "resend_msg_no_esc" }))
+
+    const { POST } = await import("@/app/api/webhooks/leave-requests/route")
+    const res = await POST(
+      new Request("http://localhost/api/webhooks/leave-requests", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${TEST_WEBHOOK_SECRET}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          event: "INSERT",
+          table: "leave_requests",
+          record_id: "req_no_esc",
+        }),
+      })
+    )
+
+    expect(res.status).toBe(200)
+    // Only the manager notification should be sent (no HR escalation email)
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string)
+    expect(body.to).toEqual(["sana.malik@premiumbposolutions.com"])
+    expect(body.subject).toContain("Leave Request Submitted")
+  })
+
+  it("escalates when days requested exceeds threshold", async () => {
+    // Policy: escalation threshold = 5 days
+    mockTableData["leave_policies"] = { escalation_threshold_days: 5 }
+
+    mockTableData["employees"] = {
+      manager: {
+        first_name: "Sana",
+        last_name: "Malik",
+        work_email: "sana.malik@premiumbposolutions.com",
+      },
+    }
+
+    // Leave request: 10 days (exceeds 5-day threshold)
+    mockTableData["leave_requests"] = {
+      id: "req_esc",
+      employee_id: "emp-1",
+      leave_type_id: "lt-1",
+      start_date: "2026-12-15",
+      end_date: "2026-12-24",
+      days_requested: 10,
+      status: "pending",
+      reason: "Extended leave",
+    }
+    mockTableData["leave_types"] = { id: "lt-1", name: "Annual Leave", code: "AL" }
+    // HR admin exists
+    mockTableData["user_roles"] = [
+      {
+        employee_id: "hr-1",
+        role: "hr_admin",
+        employees: {
+          first_name: "HR",
+          last_name: "Admin",
+          work_email: "hr.admin@premiumbposolutions.com",
+        },
+      },
+    ]
+    // resolveHrAdminEmails reads .data directly (no .maybeSingle), so set chainNodeData
+    chainNodeData = mockTableData["user_roles"]
+
+    mockFetch.mockResolvedValue(newFetchResponse(200, { id: "resend_msg_esc" }))
+
+    const { POST } = await import("@/app/api/webhooks/leave-requests/route")
+    const res = await POST(
+      new Request("http://localhost/api/webhooks/leave-requests", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${TEST_WEBHOOK_SECRET}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          event: "INSERT",
+          table: "leave_requests",
+          record_id: "req_esc",
+        }),
+      })
+    )
+
+    expect(res.status).toBe(200)
+    // Manager notification + HR escalation = 2 emails
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+    const recipients = mockFetch.mock.calls.map((c) =>
+      JSON.parse(c[1].body as string).to
+    )
+    expect(recipients).toContainEqual(["sana.malik@premiumbposolutions.com"])
+    expect(recipients).toContainEqual(["hr.admin@premiumbposolutions.com"])
   })
 })
 

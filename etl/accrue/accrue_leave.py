@@ -59,6 +59,7 @@ SQL_ELIGIBLE_EMPLOYEES = """
            e.employment_status, e.hire_date
     from public.employees e
     where e.employment_status not in %s
+      and e.employment_status <> 'probation'
     order by e.employee_code
 """
 
@@ -97,7 +98,10 @@ SQL_UPSERT_BALANCE = """
        carried_over_days, used_days, pending_days)
     values (%s, %s, %s, %s, 0, 0, 0)
     on conflict (employee_id, leave_type_id, year) do update set
-      entitled_days = leave_balances.entitled_days + excluded.entitled_days
+      entitled_days = case when %s is not null
+        then least(leave_balances.entitled_days + excluded.entitled_days, %s)
+        else leave_balances.entitled_days + excluded.entitled_days
+      end
 """
 
 SQL_POLICY_FOR_TYPE = """
@@ -191,7 +195,11 @@ def run_accrual(
     try:
         # --- Read leave policies (carry-forward ceilings) ----------------
         cur.execute(SQL_LEAVE_POLICIES)
-        policies = {row["leave_type_id"]: dict(row) for row in cur.fetchall()}
+        policies = {
+            row["leave_type_id"]: dict(row)
+            for row in cur.fetchall()
+            if row["department_id"] is None
+        }
 
         # --- Read leave types with accrual rates -------------------------
         cur.execute(SQL_LEAVE_TYPES_WITH_RATE)
@@ -221,20 +229,6 @@ def run_accrual(
             emp_code = emp["employee_code"]
             hire_date = emp["hire_date"]
             emp_status = emp["employment_status"]
-
-            # --- Probation eligibility check -----------------------------
-            if emp_status == "probation":
-                stats["skipped_probation"] += 1
-                log_json(
-                    logger,
-                    "INFO",
-                    stage="accrual_employee",
-                    employee_code=emp_code,
-                    employee_id=str(emp_id),
-                    result="skipped",
-                    reason="probation",
-                )
-                continue
 
             # --- Not yet hired check -------------------------------------
             if hire_date is None or hire_date > last:
@@ -319,9 +313,10 @@ def run_accrual(
                     continue
 
                 # --- Update leave_balances.entitled_days ----------------
+                annual_cap = policies.get(lt_id, {}).get("annual_entitlement_days")
                 cur.execute(
                     SQL_UPSERT_BALANCE,
-                    (emp_id, lt_id, year, accrued),
+                    (emp_id, lt_id, year, accrued, annual_cap, annual_cap),
                 )
 
                 stats["credited"] += 1

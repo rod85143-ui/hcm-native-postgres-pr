@@ -6,9 +6,14 @@ Applies deterministic cleaning rules to raw attendance punches before loading:
 2. Deterministic deduplication: ignore duplicate taps less than 60 seconds apart
    for the same employee and same direction.
 3. Pair valid punches into shifts (first IN = first_in, last OUT = last_out per
-   employee per work date).
+   employee per work date). Supports company default and overnight shifts
+   (e.g. 19:00–04:00) where the shift spans midnight.
 4. Generate exception flags: missing_out_punch, late_arrival, early_departure,
    overtime_pending.
+
+Shift policy (start/end times, grace window, overtime threshold, weekend days)
+is read from public.shift_definitions and passed in by the caller, so thresholds
+always come from configured data rather than hardcoded constants.
 
 Returns (valid_rows, quarantined_rows) without silently discarding data.
 """
@@ -24,14 +29,14 @@ import pandas as pd
 from etl.config import DATE_FORMATS, HCM_NAMESPACE
 
 # ---------------------------------------------------------------------------
-# Shift policy (company default; read from DB in production via shift_definitions)
+# Shift policy (defaults; overridden by caller from public.shift_definitions)
 # ---------------------------------------------------------------------------
 
 DEFAULT_SHIFT_START = time(9, 0)      # 09:00
 DEFAULT_SHIFT_END = time(17, 30)      # 17:30
 DEFAULT_GRACE_MINUTES = 15            # 15 minute grace for late arrival
 DEFAULT_OT_THRESHOLD_HOURS = Decimal("9.00")  # overtime after 9 hours
-WEEKEND_DAYS = {6, 7}                 # Saturday=6, Sunday=7 (ISO weekday)
+DEFAULT_WEEKEND_DAYS = {6, 7}         # Saturday=6, Sunday=7 (ISO weekday)
 
 DEDUP_WINDOW_SECONDS = 60             # ignore taps < 60s apart (same emp, same direction)
 
@@ -90,8 +95,28 @@ def parse_direction(value: str) -> str | None:
     return None
 
 
-def is_weekend(dt: datetime) -> bool:
-    return dt.isoweekday() in WEEKEND_DAYS
+def is_weekend(dt: datetime, weekend_days: set[int] | None = None) -> bool:
+    days = weekend_days or DEFAULT_WEEKEND_DAYS
+    return dt.isoweekday() in days
+
+
+def compute_work_date(punch_ts: datetime, shift_start: time, shift_end: time) -> "datetime.date":
+    """Determine the work date for a punch, accounting for overnight shifts.
+
+    For overnight shifts (shift_start > shift_end, e.g. 19:00–04:00), punches
+    between midnight and shift_end belong to the shift that started on the
+    previous calendar day. Those punches get work_date = punch_date - 1 day.
+    """
+    punch_date = punch_ts.date()
+    punch_time = punch_ts.time()
+
+    is_overnight = shift_start > shift_end
+
+    if is_overnight and punch_time <= shift_end:
+        # Punch after midnight but before shift end → previous day's shift
+        return punch_date - timedelta(days=1)
+
+    return punch_date
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +130,7 @@ def clean_raw_punches(
     """Return (loadable punches, quarantined punches).
 
     Each input row must have: employee_code, punch_timestamp, direction.
-    Optional: source (text), terminal_id (text).
+    Optional: source (text), terminal_id (text), device_serial (text).
     """
     df = raw_punches.copy().reset_index(drop=True)
     df["_source_row"] = df.index + 2
@@ -162,10 +187,10 @@ def clean_raw_punches(
 
     kept_rows = []
     deduped_rows = []
-    last_seen: dict[tuple[str, str], datetime] = {}
+    last_seen: dict[tuple[str, str, str], datetime] = {}
 
     for _, row in loadable.iterrows():
-        key = (str(row["_employee_id"]), str(row["_direction"]))
+        key = (str(row["_employee_id"]), str(row["_direction"]), str(row.get("source", "")))
         ts = row["_parsed_ts"]
         if key in last_seen:
             delta = (ts - last_seen[key]).total_seconds()
@@ -215,21 +240,54 @@ def clean_raw_punches(
 # Pairing into daily shifts
 # ---------------------------------------------------------------------------
 
+def _resolve_shift_policy(
+    shift_policy: dict | None,
+) -> dict:
+    """Merge caller-provided shift policy with defaults for missing keys."""
+    return {
+        "shift_start": shift_policy.get("shift_start", DEFAULT_SHIFT_START) if shift_policy else DEFAULT_SHIFT_START,
+        "shift_end": shift_policy.get("shift_end", DEFAULT_SHIFT_END) if shift_policy else DEFAULT_SHIFT_END,
+        "grace_minutes": shift_policy.get("grace_minutes", DEFAULT_GRACE_MINUTES) if shift_policy else DEFAULT_GRACE_MINUTES,
+        "ot_threshold_hours": shift_policy.get("ot_threshold_hours", DEFAULT_OT_THRESHOLD_HOURS) if shift_policy else DEFAULT_OT_THRESHOLD_HOURS,
+        "weekend_days": set(shift_policy.get("weekend_days", DEFAULT_WEEKEND_DAYS)) if shift_policy else DEFAULT_WEEKEND_DAYS,
+    }
+
+
 def pair_punches_into_daily(
     punches: pd.DataFrame,
     employee_ids_to_codes: dict[str, str],
+    shift_policy: dict | None = None,
+    punch_id_map: dict[tuple[str, str, str, str], str] | None = None,
 ) -> list[dict]:
     """Pair valid punches into attendance_daily records per employee per day.
 
     Returns a list of daily-record dicts with exception flags.
 
     Expects columns: employee_id, punch_timestamp_parsed, direction, id (optional).
+    source_punch_ids is populated from punch_id_map when provided.
+
+    shift_policy (optional) keys:
+        shift_start (time), shift_end (time), grace_minutes (int),
+        ot_threshold_hours (Decimal), weekend_days (set[int]).
     """
     if punches.empty:
         return []
 
+    policy = _resolve_shift_policy(shift_policy)
+    shift_start: time = policy["shift_start"]
+    shift_end: time = policy["shift_end"]
+    grace_minutes: int = policy["grace_minutes"]
+    ot_threshold_hours: Decimal = policy["ot_threshold_hours"]
+    weekend_days: set[int] = policy["weekend_days"]
+
+    punch_id_map = punch_id_map or {}
+
     df = punches.copy()
-    df["work_date"] = df["punch_timestamp_parsed"].dt.date
+
+    # Compute work date per punch, accounting for overnight shifts.
+    df["work_date"] = df["punch_timestamp_parsed"].map(
+        lambda ts: compute_work_date(ts, shift_start, shift_end)
+    )
 
     # Group by employee_id + work_date
     daily_records = []
@@ -263,11 +321,11 @@ def pair_punches_into_daily(
             flags.append("missing_out_punch")
             descriptions.append("Employee clocked in but never clocked out.")
 
-        # late_arrival
+        # late_arrival (using configured shift start + grace)
         if first_in is not None:
             grace_late = datetime.combine(
-                work_date, DEFAULT_SHIFT_START, tzinfo=timezone.utc
-            ) + timedelta(minutes=DEFAULT_GRACE_MINUTES)
+                work_date, shift_start, tzinfo=timezone.utc
+            ) + timedelta(minutes=grace_minutes)
             first_in_dt = datetime.combine(
                 work_date, first_in, tzinfo=timezone.utc
             )
@@ -275,15 +333,15 @@ def pair_punches_into_daily(
                 flags.append("late_arrival")
                 descriptions.append(
                     f"Clocked in at {first_in.strftime('%H:%M')} "
-                    f"(shift starts {DEFAULT_SHIFT_START.strftime('%H:%M')} "
-                    f"+ {DEFAULT_GRACE_MINUTES} min grace)."
+                    f"(shift starts {shift_start.strftime('%H:%M')} "
+                    f"+ {grace_minutes} min grace)."
                 )
 
-        # early_departure
+        # early_departure (using configured shift end - grace)
         if last_out is not None:
             early_cutoff = datetime.combine(
-                work_date, DEFAULT_SHIFT_END, tzinfo=timezone.utc
-            ) - timedelta(minutes=DEFAULT_GRACE_MINUTES)
+                work_date, shift_end, tzinfo=timezone.utc
+            ) - timedelta(minutes=grace_minutes)
             last_out_dt = datetime.combine(
                 work_date, last_out, tzinfo=timezone.utc
             )
@@ -291,18 +349,30 @@ def pair_punches_into_daily(
                 flags.append("early_departure")
                 descriptions.append(
                     f"Clocked out at {last_out.strftime('%H:%M')} "
-                    f"(shift ends {DEFAULT_SHIFT_END.strftime('%H:%M')} "
-                    f"- {DEFAULT_GRACE_MINUTES} min grace)."
+                    f"(shift ends {shift_end.strftime('%H:%M')} "
+                    f"- {grace_minutes} min grace)."
                 )
 
-        # overtime_pending
-        if minutes_worked is not None and minutes_worked > DEFAULT_OT_THRESHOLD_HOURS * 60:
+        # overtime_pending (using configured threshold)
+        if minutes_worked is not None and minutes_worked > ot_threshold_hours * 60:
             flags.append("overtime_pending")
             descriptions.append(
                 f"Worked {minutes_worked} minutes "
                 f"({Decimal(minutes_worked) / 60:.1f} hours), "
-                f"exceeds {DEFAULT_OT_THRESHOLD_HOURS} hour threshold."
+                f"exceeds {ot_threshold_hours} hour threshold."
             )
+
+        # Build source_punch_ids from punch_id_map
+        source_punch_ids = []
+        for _, prow in group.iterrows():
+            ts = prow["punch_timestamp_parsed"]
+            # Normalize timestamp to ISO string for map lookup
+            ts_iso = ts.isoformat()
+            direction = prow["direction"]
+            key = (str(emp_id), ts_iso, direction, str(prow.get("source", "web")))
+            pid = punch_id_map.get(key)
+            if pid:
+                source_punch_ids.append(pid)
 
         daily_records.append({
             "employee_id": str(emp_id),
@@ -314,10 +384,7 @@ def pair_punches_into_daily(
             "status": "exception" if flags else "present",
             "exception_flags": flags,
             "exception_descriptions": descriptions,
-            "source_punch_ids": [
-                str(pid) for pid in group.get("id", pd.Series([], dtype=object))
-                if pd.notna(pid)
-            ],
+            "source_punch_ids": source_punch_ids,
         })
 
     return daily_records

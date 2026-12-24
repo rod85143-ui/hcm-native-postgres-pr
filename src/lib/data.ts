@@ -1146,7 +1146,7 @@ export async function getTeamCalendar(
     : [...scope.allowedIds]
 
   // Attendance rows in range, scoped by reporting line.
-  const { data: attendance, error: attError } = await supabase
+  const attendanceQuery = supabase
     .from("attendance_daily")
     .select("employee_id, work_date, status")
     .gte("work_date", startDate)
@@ -1154,15 +1154,27 @@ export async function getTeamCalendar(
     .order("work_date", { ascending: true })
     .order("employee_id", { ascending: true })
 
+  if (allowed) {
+    attendanceQuery.in("employee_id", allowed)
+  }
+
+  const { data: attendance, error: attError } = await attendanceQuery
+
   if (attError) throw new Error(`attendance_daily: ${attError.message}`)
 
   // Leave requests overlapping the range, scoped by reporting line.
-  const { data: leaveRequests, error: lrError } = await supabase
+  const leaveQuery = supabase
     .from("leave_requests")
     .select("employee_id, start_date, end_date, status")
     .gte("end_date", startDate)
     .lte("start_date", endDate)
     .order("start_date", { ascending: true })
+
+  if (allowed) {
+    leaveQuery.in("employee_id", allowed)
+  }
+
+  const { data: leaveRequests, error: lrError } = await leaveQuery
 
   if (lrError) throw new Error(`leave_requests: ${lrError.message}`)
 
@@ -1186,14 +1198,12 @@ export async function getTeamCalendar(
   // Build a set of (employee_id, date) -> attendance status.
   const attMap = new Map<string, string | null>()
   for (const r of attendance ?? []) {
-    if (allowed && !allowed.includes(r.employee_id)) continue
     attMap.set(`${r.employee_id}|${r.work_date}`, r.status)
   }
 
   // Build leave status per (employee_id, date).
   const leaveMap = new Map<string, string | null>()
   for (const r of leaveRequests ?? []) {
-    if (allowed && !allowed.includes(r.employee_id)) continue
     const start = new Date(r.start_date)
     const end = new Date(r.end_date)
     const cur = new Date(start)

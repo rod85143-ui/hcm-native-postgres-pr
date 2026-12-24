@@ -34,9 +34,9 @@ export {
 // Environment configuration
 // ---------------------------------------------------------------------------
 
-const RESEND_API_KEY = process.env.RESENT_API_KEY
+const RESEND_API_KEY = process.env.RESEND_API_KEY
 const RESEND_API_URL = "https://api.resend.com/emails"
-const FROM_EMAIL = "notifications@premiumbposolutions.com"
+const FROM_EMAIL = process.env.FROM_EMAIL
 
 // Dashboard base URL for environment-specific links.
 // Staging: https://staging.hcm.premiumbposolutions.com
@@ -84,7 +84,7 @@ async function sendResendEmail(params: {
   from?: string
 }): Promise<NotificationResult> {
   if (!RESEND_API_KEY) {
-    return { ok: false, error: "RESENT_API_KEY is not configured" }
+    return { ok: false, error: "RESEND_API_KEY is not configured" }
   }
 
   try {

@@ -36,6 +36,9 @@ class AttendanceLoader:
 
         Each punch row must have: employee_code, punch_timestamp, direction, source.
         Optional: terminal_id, device_serial.
+
+        Returns (skipped_unknown_count, punch_id_map) where punch_id_map maps
+        (employee_id, punch_timestamp_iso, direction, source) -> raw punch id (uuid str).
         """
         rows = []
         skipped_unknown = 0
@@ -66,12 +69,36 @@ class AttendanceLoader:
             rows,
         )
         self._log("attendance_raw_punches", len(rows))
+
+        # --- Build punch_id_map for traceability ---------------------------
+        # Query back all raw punches for the employees we just loaded so we
+        # can map (employee_id, timestamp, direction, source) -> id.
+        punch_id_map: dict[tuple[str, str, str, str], str] = {}
+        if rows:
+            emp_ids = list({r[0] for r in rows})
+            self.cur.execute(
+                """
+                SELECT id, employee_id, punch_timestamp, direction, source
+                FROM public.attendance_raw_punches
+                WHERE employee_id = ANY(%s)
+                """,
+                (emp_ids,),
+            )
+            for row in self.cur.fetchall():
+                key = (
+                    str(row[1]),
+                    row[2].isoformat(),
+                    row[3],
+                    row[4] or "web",
+                )
+                punch_id_map[key] = str(row[0])
+
         if skipped_unknown:
             log_json(
                 self.logger, "WARNING", stage="attendance_load",
                 issue="unknown_employee_code_in_punches", skipped=skipped_unknown,
             )
-        return skipped_unknown
+        return skipped_unknown, punch_id_map
 
     # ------------------------------------------------------------------
     # Daily record loading (idempotent)
@@ -89,6 +116,7 @@ class AttendanceLoader:
                 r.get("minutes_worked"),
                 r.get("status") or "present",
                 r.get("exception_flags") or [],
+                r.get("source_punch_ids") or [],
             ))
 
         execute_values(
@@ -96,7 +124,7 @@ class AttendanceLoader:
             """
             insert into public.attendance_daily
               (employee_id, work_date, first_in, last_out,
-               minutes_worked, status, exception_flags)
+               minutes_worked, status, exception_flags, source_punch_ids)
             values %s
             on conflict (employee_id, work_date) do update set
               first_in = excluded.first_in,
@@ -104,14 +132,17 @@ class AttendanceLoader:
               minutes_worked = excluded.minutes_worked,
               status = excluded.status,
               exception_flags = excluded.exception_flags,
+              source_punch_ids = excluded.source_punch_ids,
               updated_at = now()
             where (attendance_daily.first_in, attendance_daily.last_out,
                    attendance_daily.minutes_worked, attendance_daily.status,
-                   attendance_daily.exception_flags)
+                   attendance_daily.exception_flags,
+                   attendance_daily.source_punch_ids)
               is distinct from
                   (excluded.first_in, excluded.last_out,
                    excluded.minutes_worked, excluded.status,
-                   excluded.exception_flags)
+                   excluded.exception_flags,
+                   excluded.source_punch_ids)
             """,
             rows,
         )

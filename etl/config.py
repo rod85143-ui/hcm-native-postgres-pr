@@ -29,7 +29,7 @@ HCM_NAMESPACE = "6ba7b810-9dad-41d1-89b5-3d6c7b2a0000"
 # exception log.
 DATE_FORMATS = ["%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y/%m/%d"]
 
-TERMINATED_STATUSES = {"terminated"}
+TERMINATED_STATUSES = {"terminated", "on_leave"}
 
 
 def database_url() -> str:

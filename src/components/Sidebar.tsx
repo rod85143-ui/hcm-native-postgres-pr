@@ -5,8 +5,10 @@ import { usePathname } from "next/navigation"
 import React, { useMemo } from "react"
 import {
   Building2,
+  Calendar,
   CalendarCheck,
   CalendarDays,
+  CalendarRange,
   ClipboardCheck,
   History,
   LayoutDashboard,
@@ -40,6 +42,8 @@ const navSections: NavSection[] = [
       { href: "/org-chart", label: "Org Chart", icon: Network, exact: false },
       { href: "/attendance", label: "Attendance", icon: CalendarCheck, exact: false },
       { href: "/leave", label: "Leave Management", icon: CalendarDays, exact: false },
+      { href: "/team-calendar", label: "Team Calendar", icon: CalendarRange, exact: false },
+      { href: "/holiday-calendar", label: "Holiday Calendar", icon: Calendar, exact: false },
     ],
   },
   {

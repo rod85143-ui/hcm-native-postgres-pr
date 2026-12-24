@@ -1,0 +1,477 @@
+================================================================================
+HCM PLATFORM — INTERNAL SYSTEM ARCHITECTURE
+================================================================================
+Project        : hcm-platform (Premium BPO Solutions — HCM Platform)
+Version        : Sprint 1 (HCM-T1 .. HCM-T15)
+Framework      : Next.js 16.5.1 (App Router), React 19.1.0, TypeScript 5
+Database       : PostgreSQL (Supabase) — @supabase/supabase-js + @supabase/ssr
+Email          : Resend (REST API, server-side only)
+Testing        : Vitest 5.1.2
+Hosting        : Vercel (Vercel Cron for scheduled jobs)
+ETL            : Python 3 (psycopg2, pandas) — attendance ingestion pipeline
+Language/Env   : Windows PowerShell (dev), Node 22 types
+
+================================================================================
+1. SYSTEM OVERVIEW
+================================================================================
+
+The HCM Platform is an internal employee self-service / HR management system for
+Premium BPO Solutions. It covers:
+
+  * Core HR directory (employees, departments, locations, org hierarchy)
+  * Leave management (types, policies, balances, requests, approvals)
+  * Attendance (biometric/web punches, daily aggregation, exceptions, regularisations)
+  * Notifications (email via Resend, outbox + retry worker, escalation)
+  * Audit trail (row-level change auditing)
+  * Role-based access control (RBAC) via PostgreSQL RLS + JWT claims
+
+The application is a Next.js App Router site deployed on Vercel. Server components
+fetch data directly from Supabase (RLS-enforced as the signed-in user). Client
+components call Next.js API Routes, which in turn call Supabase. A Python ETL
+pipeline ingests biometric/web attendance punches into PostgreSQL. Scheduled
+Vercel Cron jobs run the leave-accrual ledger and the notification retry worker.
+
+================================================================================
+2. TECH STACK SUMMARY
+================================================================================
+
+Layer              Technology                         Purpose
+----               ----------                         -------
+Frontend           Next.js 16 / React 19 / Tailwind 4  UI, App Router, SSR/SSG
+Language           TypeScript 5                         Type safety
+Database           PostgreSQL (Supabase)                Relational data, RLS, triggers
+ORM/Client         @supabase/supabase-js, @supabase/ssr DB access (server + browser)
+Auth               Supabase Auth + custom JWT claims    Sessions, roles, employee mapping
+Email              Resend (server-side REST)            Transactional notification emails
+Scheduling         Vercel Cron                          leave-accrual (monthly), notification retry (daily)
+ETL                Python 3 (psycopg2, pandas)          Biometric/web attendance ingestion
+Testing            Vitest 5.1.2                         Unit + integration tests
+Lint               ESLint 9 (eslint-config-next)        Code quality
+Deploy target    Vercel                               Hosting + edge functions
+
+================================================================================
+3. MODULE ROLES (APPLICATION LAYER)
+================================================================================
+
+3.1 Next.js App Router (src/app/)
+--------------------------------------------------------------------------------
+Entry point for all HTTP traffic. Every page is a Server Component that calls
+the data layer (src/lib/data.ts) to read from Supabase. Layout reads the session
+via cookies() and headers(), making all routes dynamic (per-request rendering).
+
+Pages:
+  /                       ESS Dashboard (stats, trend, pending approvals, charts)
+  /leave                  Leave requests list + submit/cancel (LeaveClient)
+  /directory              Employee directory (DirectoryClient)
+  /org-chart              Org chart (OrgChart)
+  /attendance             Attendance records table (AttendanceClient)
+  /manager-dashboard      Manager approval dashboard (EssDashboard)
+  /hr-tasks               HR admin tasks: org integrity, leave-balance adjustment
+  /profile/[id]           Employee profile
+  /activity-log           Audit-log viewer
+  /holiday-calendar       Holiday calendar
+  /team-calendar          Team attendance + leave calendar
+  /employees/new          New employee form (HrEmployeeForm)
+  /employees/terminate    Employee termination (EmployeeTerminationForm)
+  /login                  Login form
+
+3.2 Data Access Layer (src/lib/data.ts)
+--------------------------------------------------------------------------------
+Centralised server-side data-access module. All server components import query
+functions from here rather than calling Supabase directly.
+
+Functions:
+  getDirectory()                  All directory profiles (employee_name/code/dept)
+  getOrgTree()                    Hierarchy tree built from directory
+  getEmployeeDetail(id)           Full ESS profile (employee, dept, location,
+                                  manager, reports, balances, requests, documents,
+                                  holidays, visibility scope)
+  getDashboardStats()             Headcount + pending leave counts
+  getDashboardData()              Composite dashboard payload (stats, trend,
+                                  attendance, leave, approvals, holidays, events)
+  getAttendance()                 Attendance daily rows (with directory join)
+  getLeaveManagement()            Leave requests, balances, types, holidays
+  getHrTasks()                    Org integrity + pending request count
+  getAttendanceApprovals()        Attendance adjustment rows pending decision
+  getTeamCalendar(scope, start, end)   Calendar grid (attendance + leave + holidays)
+  getHolidayCalendar(start, end)         Holiday list in range
+  getPendingApprovals(scope, params)     Paginated pending leave + attendance approvals
+  getDirectReports(supabase, managerId)  Direct reports of a manager
+  getManagerSubtree(supabase, managerId) All descendants of a manager
+  getVisibilityScope()            RBAC scope (allowedIds, decidableIds, fullAccess)
+  paginate(rows, params)          Generic pagination helper
+
+Caching:
+  * Module-level directory cache (DIRECTORY_CACHE_TTL_MS = 5 min) keyed by
+    nothing (single global snapshot). Used by directoryMap() which is shared by
+    getAttendance, getLeaveManagement, getHrTasks, getAttendanceApprovals,
+    getDashboardData, getTeamCalendar, getPendingApprovals, getDirectReports,
+    getManagerSubtree. Dedupes repeated directory_profiles SELECTs within a
+    warm server instance for up to 5 minutes.
+  * React.memo on SidebarContent / TopBarContent (render-level only).
+  * No Next.js fetch/route caching: all pages are dynamic (cookies()/headers()
+    in root layout), so every navigation re-queries Supabase. No Redis, no
+    localStorage server-data cache, no SWR/React Query.
+
+3.3 Session & Auth (src/lib/supabase/server.ts, session-employee.ts, authorization.ts)
+--------------------------------------------------------------------------------
+  createServerSupabaseClient()   Cookie-bound Supabase client (anon key). RLS
+                                 applies as the signed-in user.
+  getLiveSupabaseClient()        Verified session user required; throws if not
+                                 authenticated. Used by page data functions.
+  getServerUser()                Returns signed-in user or null (no throw).
+  getServiceSupabaseClient()     Service-role client (bypasses RLS). Server-only
+                                 trusted workflows (webhooks, cron, punches,
+                                 post-approval writes).
+  getSessionEmployee()           Resolves signed-in user -> employee_id + role
+                                 via user_roles (user_id -> employee_id + role),
+                                 falling back to work_email match on employees.
+                                 Rejects terminated employees.
+  canDecideForEmployee(...)      Decision eligibility (never self-decide;
+                                 reporting-chain ancestors may decide; HR admin
+                                 may decide non-HR requesters only). Calls the
+                                 is_in_reporting_chain RPC via raw fetch (bypasses
+                                 supabase-js .rpc() transport issues).
+
+3.4 Components (src/components/)
+--------------------------------------------------------------------------------
+  AppShell.tsx           Shell layout with Sidebar + TopBar, user chip.
+  Sidebar.tsx / TopBar.tsx Navigation + user profile path (manager email fix).
+  EssDashboard.tsx       ESS dashboard: stats, trend, pending approvals, charts.
+  AttendanceClient.tsx   Attendance records table + search/filter.
+  AttendanceApprovals.tsx Attendance regularisation approve/reject queue.
+  LeaveClient.tsx        Leave requests list + balances table + search/filter.
+  ApprovalsInbox.tsx     Combined pending leave + attendance approval inbox.
+  DirectoryClient.tsx    Searchable/filterable employee directory.
+  OrgChart.tsx           Reporting-line org chart.
+  HrEmployeeForm.tsx     New employee create form.
+  EmployeeTerminationForm.tsx Employee termination.
+  HrTasksClient.tsx      HR org integrity + leave-balance adjustment.
+  LoginForm.tsx, LogoutButton.tsx Auth UI.
+  DocumentViewer.tsx, Avatar.tsx, StatusPill.tsx, Alert.tsx, LoadingIndicator.tsx,
+  SearchableSelect.tsx, StatCard.tsx, Footer.tsx, charts.tsx, ActivityLogClient.tsx
+  Shared UI primitives.
+
+3.5 API Routes (src/app/api/)
+--------------------------------------------------------------------------------
+  POST /api/leave-requests                 Submit leave request via submit_leave_request RPC
+  POST /api/leave-requests/decide          Approve/reject leave (approve_/reject_leave_request RPC)
+  POST /api/leave-requests/cancel          Cancel own pending leave request
+  POST /api/leave-balances/adjust          HR leave-balance adjustment
+  GET  /api/holidays                       Holiday list
+  GET  /api/employees                      Employee list (HR only)
+  POST /api/employees                      Create employee (HR only)
+  POST /api/employees/terminate            Terminate employee (HR only)
+  POST /api/employees/update-hierarchy     Bulk manager/department hierarchy update
+  GET  /api/documents/[id]/signed-url      Resend signed URL for private document download
+  POST /api/attendance/punches             Record clock-in/out punch (idempotent)
+  GET/POST /api/attendance-approvals       List/submit attendance regularisations
+  POST /api/attendance-approvals/decide    Approve/reject attendance regularisation
+  POST /api/notifications/send             Send leave notification (fallback when webhooks off)
+  POST /api/webhooks/leave-requests        Supabase DB webhook -> notification engine
+  POST /api/webhooks/resend                Resend delivery webhook -> notification_delivery status
+  POST /api/cron/notifications/retry       Vercel cron -> processPendingNotifications() (daily)
+  POST /api/cron/leave-accrual             Vercel cron -> monthly leave accrual ledger (1st of month)
+
+================================================================================
+4. DATA FLOW
+================================================================================
+
+4.1 Page load (server-side)
+--------------------------------------------------------------------------------
+Browser -> Next.js (App Router page, Server Component)
+  -> src/lib/data.ts function (e.g. getDashboardData)
+       -> getLiveSupabaseClient()
+            -> createServerSupabaseClient() (cookies + anon key)
+            -> supabase.auth.getUser() (verify session)
+       -> supabase.from(...).select(...) (RLS applied as signed-in user)
+  -> Server Component renders HTML
+  -> Browser receives HTML
+
+All data pages are dynamic (root layout awaits cookies() and headers()), so
+there is no Next.js Full Route Cache / ISR. Each navigation re-fetches from
+Supabase. Only the directory snapshot (5-min TTL) and React.memo provide
+caching.
+
+4.2 Leave request submission
+--------------------------------------------------------------------------------
+User (LeaveClient) -> POST /api/leave-requests {leave_type_id, start_date, end_date, reason}
+  -> getSessionEmployee() (resolve employee_id + role from session)
+  -> supabase.rpc("submit_leave_request", {p_leave_type_id, p_start_date, p_end_date, p_reason})
+       -> PostgreSQL function (atomic leave engine, migration 00022/00023)
+            - validates balance, overlap, dates
+            - INSERT into leave_requests (status = 'pending')
+            - returns new request id
+  -> API returns 201 {ok, request_id}
+  -> (optionally) POST /api/notifications/send {event: "leave_request_submitted", request_id}
+       -> service client reads leave_request + employee + leave_type + manager
+       -> notifyLeaveSubmitted() -> Resend email to manager
+       -> notification_log row (idempotent via unique(event_type, source_event_id))
+       -> notification_delivery row keyed by resend_message_id
+
+Database trigger (00027): trg_notify_leave_request_insert on leave_requests
+  -> pg_net.http_post to configured webhook URL (if app.notification_webhook_url set)
+     -> POST /api/webhooks/leave-requests -> notification engine
+
+4.3 Leave decision (approve/reject)
+--------------------------------------------------------------------------------
+Manager (AttendanceApprovals / LeaveClient) -> POST /api/leave-requests/decide {id, decision}
+  -> getSessionEmployee() + canDecideForEmployee() (reporting-chain check via RPC)
+  -> supabase.rpc("approve_leave_request" / "reject_leave_request", {p_request_id: id})
+       -> atomic leave engine: updates status, decided_by, decided_at
+         adjusts leave_balances (used_days / pending_days)
+         writes audit log (log_row_changes trigger)
+  -> API returns {ok, message}
+  -> Client refreshes (router.refresh())
+
+4.4 Attendance punch (clock-in/out)
+--------------------------------------------------------------------------------
+Device/web -> POST /api/attendance/punches {employee_code|employee_id, punch_timestamp, direction, source}
+  -> getSessionEmployee() (self-punch unless HR admin)
+  -> resolve employee_id (employee_code lookup via service client if HR admin)
+  -> service client INSERT into attendance_raw_punches (idempotent: natural-key
+     unique constraint on employee_id + punch_timestamp + direction + source;
+     duplicate = 23505 -> suppressed, returns 200)
+  -> log_row_changes() trigger audits the insert
+  -> ETL pipeline (separate Python process) later aggregates raw punches ->
+     attendance_daily + attendance_exceptions
+
+4.5 Attendance regularisation
+--------------------------------------------------------------------------------
+Employee -> POST /api/attendance-approvals {work_date, requested_status, ...}
+  -> INSERT into attendance_adjustments (status = 'pending', current_status from attendance_daily)
+Manager -> POST /api/attendance-approvals/decide {id, decision}
+  -> UPDATE attendance_adjustments status; if approved -> apply to attendance_daily
+  -> audit log
+
+4.6 Notification engine (outbox + retry)
+--------------------------------------------------------------------------------
+Event source (API route, DB webhook trigger, or manual call)
+  -> notifyLeaveSubmitted/Approved/Rejected() (src/lib/notifications.ts)
+       -> build context (employee name/email, leave type, dates, manager email)
+       -> render HTML template (src/lib/notifications/templates.ts)
+       -> sendResendEmail() (POST https://api.resend.com/emails, Bearer RESENT_API_KEY)
+       -> INSERT notification_log (status 'pending', unique on event_type+source_event_id)
+       -> INSERT notification_delivery (resend_message_id, status 'sent')
+  -> Resend delivery webhook -> POST /api/webhooks/resend
+       -> UPDATE notification_delivery status (delivered/bounced/delayed/complained/rejected)
+  -> Failed sends -> status 'failed', retry_count++, next_retry_at (exponential backoff)
+  -> Vercel Cron POST /api/cron/notifications/retry (daily)
+       -> processPendingNotifications()
+            - atomic claim: UPDATE notification_log SET claimed_at=now()
+              WHERE id = ? AND claimed_at IS NULL AND next_retry_at <= now()
+              AND status IN ('pending','failed')
+            - resend failed emails; mark sent/failed/dead_letter (max_retries = 5)
+            - clear claimed_at on completion
+       -> stale claims (>10 min) reclaimable by another worker
+
+4.7 Leave accrual (scheduled)
+--------------------------------------------------------------------------------
+Vercel Cron (1st of month, 00:00) -> POST /api/cron/leave-accrual
+  -> accrual ledger (migration 00026): computes entitled/carry-over per employee
+    per leave type per year; inserts/updates leave_balances
+  -> audited
+
+4.8 Attendance ingestion ETL (Python, offline/batch)
+--------------------------------------------------------------------------------
+CLI: python -m etl.attendance_pipeline --biometric-file file.csv | --web-punch "EMP-0003,ts,in"
+  1. EXTRACT: parse biometric CSV (extract/biometric.py) or normalize web punch
+  2. LOAD/TRANSFORM:
+       - clean_raw_punches() (transform/attendance_clean.py): normalize, dedupe
+         (<60s same emp+dir), quarantine invalid
+       - load_raw_punches(): idempotent UPSERT into attendance_raw_punches
+       - pair_punches_into_daily(): pair in/out into attendance_daily rows
+       - upsert_attendance_daily()
+       - detect exceptions (missing_out_punch, late_arrival, early_departure,
+         overtime_pending) -> upsert_attendance_exceptions()
+  3. RECONCILE: writes attendance_import_report.md + attendance_reconciliation_report.md
+  Idempotent: re-running same import = 0 new rows.
+
+================================================================================
+5. DATABASE COMPONENTS (SCHEMA)
+================================================================================
+
+5.1 Enums
+--------------------------------------------------------------------------------
+  employment_status   : active | probation | on_leave | terminated
+  app_role            : super_admin | hr_admin | finance_admin | manager | employee
+  document_type       : contract | id_card | certificate | payslip | other
+  leave_request_status: pending | approved | rejected | cancelled
+  punch_direction     : in | out
+  shift_exception_flag: missing_out_punch | late_arrival | early_departure | overtime_pending
+
+5.2 Core HR tables (00001)
+--------------------------------------------------------------------------------
+  locations         id, code, name, city, country, is_active
+  departments       id, code, name, parent_id (self), location_id, head_employee_id -> employees, is_active
+  employees         id PK, employee_code UK, first_name, last_name, work_email UK,
+                    title, department_id -> departments, manager_id -> employees (self),
+                    location_id -> locations, employment_status, hire_date, termination_date
+  employee_confidential  employee_id PK -> employees, national_id, bank_iban, base_salary, notes
+  employee_documents  id PK, employee_id -> employees, document_type, file_name,
+                      storage_path, mime_type, size_bytes, uploaded_by -> employees
+  user_roles        id PK, user_id -> auth.users (UK), employee_id -> employees, role
+
+5.3 Time / Leave tables (00002)
+--------------------------------------------------------------------------------
+  leave_types       id, code UK, name, is_paid, accrual_rate_days_per_month
+  leave_policies    id, leave_type_id -> leave_types, department_id -> departments,
+                    annual_entitlement_days, max_carryover_days, escalation_threshold_days
+  leave_balances    id PK, employee_id -> employees, leave_type_id -> leave_types, year,
+                    entitled_days, carried_over_days, used_days, pending_days,
+                    UK(employee_id, leave_type_id, year)
+  leave_requests    id PK, employee_id -> employees, leave_type_id -> leave_types,
+                    start_date, end_date, days_requested, status, reason,
+                    decided_by -> employees, decided_at
+  holidays          id, name UK, holiday_date UK, is_optional
+  attendance_raw_punches id PK, employee_id -> employees, punch_timestamp, direction, source
+  attendance_daily  id PK, employee_id -> employees, work_date,
+                    UK(employee_id, work_date), first_in, last_out, minutes_worked, status
+
+5.4 Attendance ingestion tables (00029)
+--------------------------------------------------------------------------------
+  shift_definitions   id, department_id -> departments, shift_name, shift_start,
+                      shift_end, grace_minutes, ot_threshold_hours, weekend_days int[]
+  attendance_exceptions id PK, employee_id -> employees, work_date, exception_flag,
+                        description, severity, source_punch_ids uuid[], resolved,
+                        resolved_by -> employees, resolved_at,
+                        UK(employee_id, work_date, exception_flag)
+  attendance_daily.exception_flags shift_exception_flag[] (denormalized)
+
+5.5 Notification tables (00027, 00028)
+--------------------------------------------------------------------------------
+  notification_log     id PK, event_type, source_event_id, source_event_table,
+                       recipient_email, recipient_role, template_type, status,
+                       retry_count, max_retries, error_message, error_code,
+                       created_at, updated_at, sent_at, delivered_at,
+                       UK(event_type, source_event_id), next_retry_at, claimed_at
+  notification_delivery id PK, notification_log_id -> notification_log,
+                        resend_message_id UK, recipient_email, template_type, status,
+                        sent_at, delivered_at, error_message
+
+5.6 Audit & indexes
+--------------------------------------------------------------------------------
+  audit_logs            (00005) row-level change audit via log_row_changes() trigger
+  indexes               (00006, 00030) composite indexes for calendar, approval
+                        inbox, balances, punches, notification delivery lookups
+
+5.7 Storage
+--------------------------------------------------------------------------------
+  Bucket "employee-documents" (private) — path employee-documents/<employee_id>/<filename>
+  (00008, 00017)
+
+================================================================================
+6. SECURITY & PERMISSIONS MODEL
+================================================================================
+
+Every table has RLS enabled (zero unprotected tables, HCM-T4). Access is mediated
+by PostgreSQL security-definer helper functions reading JWT claims:
+
+  jwt_role()            -> app_role from JWT claim user_role, fallback user_roles, default 'employee'
+  jwt_employee_id()     -> uuid from JWT claim employee_id, fallback user_roles
+  is_hr_admin()         -> role IN ('hr_admin','super_admin')
+  is_finance_admin()    -> role IN ('finance_admin','super_admin')
+  is_reporting_line(t)  -> TRUE if session employee = t, manages t (recursive CTE), or is HR admin
+
+Role matrix:
+  super_admin   : full access everywhere (break-glass)
+  hr_admin      : full HR data incl. confidential, documents, leave, audit
+  finance_admin : read confidential + leave balances; no leave workflow
+  manager       : self + direct/indirect reports (leave, attendance)
+  employee      : self only
+
+Key policies:
+  * leave_requests: select = reporting line; insert = self (employee_id = jwt_employee_id());
+                    update = HR admin or reporting line
+  * leave_balances: select = reporting line or finance admin; write = HR admin
+  * employees: select = reporting line / HR / finance; write = HR admin; self-update limited to
+                safe columns by guard_employee_protected_columns() trigger
+  * attendance_*: select = reporting line; write = HR admin
+  * notification_*: select/write = HR admin (service role for API/webhook/cron)
+  * employee_documents: owner or HR admin read; owner or HR admin insert
+
+Application-layer authorization (canDecideForEmployee):
+  * Never self-decide (including HR admin's own request -> decided by reporting head)
+  * Reporting-chain ancestors may decide
+  * HR admin may decide non-HR requesters only
+
+================================================================================
+7. ER DIAGRAM (MERMAID)
+================================================================================
+
+```mermaid
+erDiagram
+    %% Core HR
+    employees ||--o{ departments : "head_employee_id"
+    employees ||--o{ employees : "manager_id (reports to)"
+    employees }o--|| departments : "department_id"
+    employees }o--|| locations  : "location_id"
+    user_roles }o--|| employees : "employee_id"
+    user_roles }o--|| auth.users : "user_id (FK to auth.users)"
+    employees ||--|| employee_confidential : "employee_id"
+    employees ||--o{ employee_documents : "employee_id"
+    employees ||--o{ employee_documents : "uploaded_by"
+
+    %% Org hierarchy (departments self-ref)
+    departments ||--o{ departments : "parent_id"
+    departments }o--|| locations   : "location_id"
+
+    %% Leave
+    leave_types ||--o{ leave_policies : "leave_type_id"
+    departments ||--o{ leave_policies : "department_id"
+    leave_types ||--o{ leave_balances : "leave_type_id"
+    employees ||--o{ leave_balances   : "employee_id"
+    employees ||--o{ leave_requests   : "employee_id (requester)"
+    employees ||--o{ leave_requests   : "decided_by"
+    leave_types ||--o{ leave_requests : "leave_type_id"
+    leave_balances }o--|| leave_requests : "employee_id + leave_type_id + year"
+
+    %% Attendance
+    employees ||--o{ attendance_raw_punches : "employee_id"
+    employees ||--o{ attendance_daily       : "employee_id"
+    employees ||--o{ attendance_exceptions  : "employee_id"
+    shift_definitions }o--|| departments   : "department_id (NULL = company default)"
+
+    %% Notifications
+    notification_log ||--o{ notification_delivery : "notification_log_id"
+
+    %% Audit
+    employees }o--|| audit_logs : "changed_by (if present)"
+```
+
+Legend:
+  ||--o{  = one-to-many
+  }o--||  = many-to-one
+  ||--||  = one-to-one
+  UK      = unique constraint
+  PK/FK   = primary/foreign key
+
+================================================================================
+8. KEY INTEGRATION POINTS
+================================================================================
+
+  * Supabase Auth -> user_roles (JWT claims user_role / employee_id) -> app role scope
+  * Supabase Database Webhooks (pg_net) -> POST /api/webhooks/leave-requests -> notification engine
+  * Resend REST API (server-side only) -> transactional email
+  * Resend delivery webhook -> POST /api/webhooks/resend -> notification_delivery status updates
+  * Vercel Cron -> /api/cron/leave-accrual (monthly) and /api/cron/notifications/retry (daily)
+  * Python ETL (psycopg2) -> attendance_raw_punches / attendance_daily / attendance_exceptions
+  * Service-role client -> bypasses RLS for trusted server workflows (punches, webhooks, cron,
+    post-approval attendance_daily writes)
+
+================================================================================
+9. KNOWN LIMITS / DESIGN NOTES
+================================================================================
+
+  * No client-side data cache (SWR/React Query) and no Next.js fetch/ISR caching;
+    all pages dynamic. Directory snapshot cached 5 min in module memory.
+  * Vercel Hobby plan: cron limited to daily schedule; notification retry cron set daily.
+  * Employee display identifier is employee_code (EMP-0005), not the internal UUID id.
+  * notification_log idempotency: unique(event_type, source_event_id) prevents duplicate events.
+  * notification_delivery idempotency: unique(notification_log_id) + resend_message_id index.
+  * Retry worker claims rows atomically via claimed_at UPDATE; stale claims (>10 min) reclaimable.
+  * ETL is offline/batch (not part of the Next.js request loop); idempotent natural-key UPSERTs.
+
+================================================================================
+END OF DOCUMENT
+================================================================================
