@@ -1,5 +1,5 @@
 import "server-only"
-import { Pool } from "pg"
+import { Pool, PoolClient, QueryResultRow } from "pg"
 
 const connectionString =
   process.env.HCM_DATABASE_URL ||
@@ -10,7 +10,7 @@ if (!connectionString) {
 }
 
 /**
- * Native PostgreSQL connection pool (replaces Supabase client).
+ * Native PostgreSQL connection pool.
  * Use hcm_app role for app queries; hcm_worker for background jobs.
  */
 export const pool = new Pool({
@@ -23,7 +23,7 @@ export const pool = new Pool({
 /**
  * Run a parameterized SQL query and return rows.
  */
-export async function query<T = Record<string, unknown>>(
+export async function query<T extends QueryResultRow = Record<string, unknown>>(
   sql: string,
   params: unknown[] = []
 ): Promise<T[]> {
@@ -34,7 +34,7 @@ export async function query<T = Record<string, unknown>>(
 /**
  * Run a parameterized SQL query and return the first row (or null).
  */
-export async function queryOne<T = Record<string, unknown>>(
+export async function queryOne<T extends QueryResultRow = Record<string, unknown>>(
   sql: string,
   params: unknown[] = []
 ): Promise<T | null> {
@@ -74,7 +74,7 @@ export async function closePool() {
  * app.current_user_role().
  */
 export async function setSessionContext(
-  client: Parameters<typeof getClient>[0],
+  client: PoolClient,
   employeeId: string | null,
   userRole: string | null
 ) {
@@ -94,4 +94,30 @@ export async function setPoolSessionContext(
 ) {
   await pool.query("SET app.employee_id = $1", [employeeId ?? ""])
   await pool.query("SET app.user_role = $1", [userRole ?? ""])
+}
+
+/**
+ * Get a service client for server-side operations that bypass RLS.
+ * Returns a pooled client; the caller is responsible for releasing it.
+ * Use hcm_migrator role context when RLS bypass is required.
+ */
+export async function getServiceClient() {
+  return pool.connect()
+}
+
+/**
+ * Get the current server user from session context.
+ * Reads app.employee_id from the DB session (set by middleware).
+ */
+export async function getServerUser() {
+  try {
+    const { rows } = await pool.query(
+      "SELECT current_setting('app.employee_id', true)::uuid AS id, current_setting('app.user_role', true) AS email"
+    )
+    const row = rows[0]
+    if (!row || !row.id) return null
+    return { id: row.id, email: row.email ?? undefined }
+  } catch {
+    return null
+  }
 }

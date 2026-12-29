@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getSessionEmployee } from "@/lib/session-employee"
+import { getServiceClient, queryOne } from "@/lib/db"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -8,15 +9,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
  * Body: { id: uuid }
  *
  * Cancels a pending leave request owned by the authenticated employee.
- * The cancel_leave_request RPC enforces requester ownership and request
- * status restrictions inside the database — the API does not accept or
- * trust a client-supplied employee ID for ownership checks.
+ * The cancel_leave_request stored procedure enforces requester ownership
+ * and request status restrictions inside the database.
  */
 export async function POST(request: Request) {
-  const { supabase, employeeId, error, status } = await getSessionEmployee()
-  if (!supabase) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
-  }
+  const { employeeId, error, status } = await getSessionEmployee()
   if (error) {
     return NextResponse.json({ error }, { status: status ?? 503 })
   }
@@ -42,32 +39,47 @@ export async function POST(request: Request) {
     )
   }
 
-  const { error: cancelError } = await supabase.rpc("cancel_leave_request", {
-    p_request_id: id,
-  })
-  if (cancelError) {
-    if (cancelError.code === "42501") {
+  const client = await getServiceClient()
+  try {
+    const result = await queryOne<{ result: { success: boolean; error_code?: string; error_message?: string } }>(
+      `SELECT public.cancel_leave_request($1::uuid) AS result`,
+      [id],
+    )
+    const rpcResult = result?.result
+    if (!rpcResult || rpcResult.success === false) {
+      const errorCode = rpcResult?.error_code
+      const errorMessage = rpcResult?.error_message || "Unknown error"
+      if (errorCode === "42501") {
+        return NextResponse.json(
+          { error: "Cancellation rejected by authorization." },
+          { status: 403 },
+        )
+      }
+      if (errorCode === "P0002") {
+        return NextResponse.json(
+          { error: "Request not found or not visible under RLS." },
+          { status: 404 },
+        )
+      }
+      if (errorCode === "55000") {
+        return NextResponse.json(
+          { error: errorMessage },
+          { status: 409 },
+        )
+      }
       return NextResponse.json(
-        { error: "Cancellation rejected by authorization." },
-        { status: 403 },
+        { error: `Unable to cancel leave request: ${errorMessage}` },
+        { status: 500 },
       )
     }
-    if (cancelError.code === "P0002") {
-      return NextResponse.json(
-        { error: "Request not found or not visible under RLS." },
-        { status: 404 },
-      )
-    }
-    if (cancelError.code === "55000") {
-      return NextResponse.json(
-        { error: cancelError.message },
-        { status: 409 },
-      )
-    }
+  } catch (err: any) {
+    client.release()
     return NextResponse.json(
-      { error: `Unable to cancel leave request: ${cancelError.message}` },
+      { error: `Unable to cancel leave request: ${err?.message}` },
       { status: 500 },
     )
+  } finally {
+    client.release()
   }
 
   return NextResponse.json({

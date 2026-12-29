@@ -30,7 +30,7 @@ export async function proxy(request: NextRequest) {
 
   // In native Postgres mode, auth is handled upstream (e.g. Entra ID OIDC
   // middleware validates the JWT and sets x-hcm-employee-id header.
-  // Supabase Auth cookies are no longer used.
+  // Session cookies are no longer used.
   const employeeId =
     request.headers.get("x-hcm-employee-id") ?? undefined
 

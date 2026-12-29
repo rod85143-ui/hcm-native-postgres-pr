@@ -1,7 +1,7 @@
 /**
- * Demo fixture data — mirrors supabase/seed.sql (HCM-T5).
+ * Demo fixture data — mirrors native Postgres seed (HCM-T5).
  *
- * Used ONLY when Supabase environment variables are not configured, so the
+ * Used ONLY when native Postgres environment variables are not configured, so the
  * staging shell renders the Directory / Org Chart / ESS screens out of the box
  * with the exact same shapes as the generated types. When env vars are set,
  * `src/lib/data.ts` reads live Postgres instead.
@@ -21,7 +21,7 @@ import type {
   Location,
 } from "@/types/database.types"
 
-// Deterministic fixture UUIDs (also used in supabase/seed.sql).
+// Deterministic fixture UUIDs (also used in native Postgres seed).
 const LOC = {
   khi: "11111111-1111-4111-8111-111111111111",
 }
@@ -185,7 +185,7 @@ export const demoDirectoryProfiles: DirectoryProfile[] = demoEmployees.map((e) =
 })
 
 /* ------------------------------------------------------------------ */
-/* Attendance demo fixture (mirrors supabase/seed_attendance.sql)      */
+/* Attendance demo fixture (mirrors native Postgres seed_attendance.sql)      */
 /* ------------------------------------------------------------------ */
 
 // Deterministic string hash → stable "random" attendance pattern.
@@ -243,7 +243,7 @@ export const demoAttendance: AttendanceDaily[] = demoEmployees.flatMap((e) =>
 
 /* ------------------------------------------------------------------ */
 /* Attendance regularisation demo fixture                              */
-/* (mirrors supabase/seed_attendance_approvals.sql)                    */
+/* (mirrors native Postgres seed_attendance_approvals.sql)                    */
 /* ------------------------------------------------------------------ */
 
 export const demoAttendanceAdjustments: AttendanceAdjustment[] = [

@@ -61,7 +61,7 @@ export default async function LeavePage() {
         <Alert tone="amber" title="Demo data">
           <p>
             Showing the bundled local fixture. Live leave data requires a
-            signed-in Supabase session and is scoped by RLS.
+            signed-in native session and is scoped by RLS.
           </p>
         </Alert>
       )}
@@ -70,7 +70,7 @@ export default async function LeavePage() {
         requests={data.requests}
         balances={data.balances}
         holidays={data.holidays}
-        live={data.dataMode === "supabase"}
+        live={data.dataMode === "native"}
         canDecide={canDecide}
         canDecideOwn={canDecideOwn}
         employeeId={session.employeeId}

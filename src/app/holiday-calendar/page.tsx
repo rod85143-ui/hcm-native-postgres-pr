@@ -7,7 +7,6 @@
 
 import type { Metadata } from "next"
 import { getHolidayCalendar } from "@/lib/data"
-import { getLiveSupabaseClient } from "@/lib/supabase/server"
 import { isLocalDemoMode } from "@/lib/app-config"
 import {
   Calendar as CalendarIcon,
@@ -47,33 +46,13 @@ function addDays(date: Date, days: number): Date {
 }
 
 export default async function HolidayCalendarPage() {
-  const supabase = await getLiveSupabaseClient()
-
-  if (!supabase && !isLocalDemoMode()) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px]">
-        <div className="flex flex-col items-center justify-center text-center p-8">
-          <div className="w-12 h-12 rounded-xl bg-slate-100 flex items-center justify-center mb-4">
-            <CalendarIcon className="w-6 h-6 text-slate-500" />
-          </div>
-          <h2 className="text-xl font-semibold text-foreground">Holiday Calendar</h2>
-          <p className="text-sm text-muted mt-2">
-            Live holiday data requires a signed-in Supabase session.
-          </p>
-        </div>
-      </div>
-    )
-  }
-
   const today = new Date()
   const startDate = formatDate(startOfMonth(today))
   const endDate = formatDate(endOfMonth(today))
   const firstOfMonth = new Date(startOfMonth(today))
 
   let holidays: Array<{ date: string; name: string; is_optional: boolean }> = []
-  if (supabase) {
-    holidays = await getHolidayCalendar(supabase, startDate, endDate)
-  }
+  holidays = await getHolidayCalendar(startDate, endDate)
 
   const mandatoryCount = holidays.filter(h => !h.is_optional).length
   const optionalCount = holidays.filter(h => h.is_optional).length

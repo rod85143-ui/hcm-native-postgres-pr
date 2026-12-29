@@ -37,7 +37,7 @@ export default async function AttendancePage() {
       </div>
     )
   }
-  const live = approvals.dataMode === "supabase"
+  const live = approvals.dataMode === "native"
 
   return (
     <div className="space-y-6">
@@ -54,9 +54,9 @@ export default async function AttendancePage() {
       {!live && (
         <Alert tone="amber" title="Demo data">
           <p>
-            Showing bundled local fixtures, not Supabase records. Demo mode is
+            Showing bundled local fixtures, not native Postgres records. Demo mode is
             enabled only for local development and changes are not persisted.
-            Live attendance requires a signed-in Supabase session. Approved
+            Live attendance requires a signed-in session. Approved
             requests update{" "}
             <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">
               attendance_daily

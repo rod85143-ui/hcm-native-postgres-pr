@@ -5,13 +5,13 @@ import {
   notifyLeaveApproved,
   notifyLeaveRejected,
 } from "@/lib/notifications"
-import { getServiceSupabaseClient } from "@/lib/supabase/server"
+import { getServiceClient, queryOne } from "@/lib/db"
 
 /**
  * POST /api/notifications/send
  *
  * Internal API endpoint for sending leave notifications directly from
- * application code (fallback when Supabase Database Webhooks are not
+ * application code (fallback when Database Webhooks are not
  * available). This is called after leave_requests RPC operations succeed.
  *
  * Body (for submit):
@@ -22,7 +22,7 @@ import { getServiceSupabaseClient } from "@/lib/supabase/server"
  *
  * Security:
  * - Requires authenticated session
- * - Uses service-role Supabase client for authoritative data reads
+ * - Uses service client for authoritative data reads
  * - Idempotent via notification_log unique constraint
  */
 
@@ -58,10 +58,7 @@ interface SendNotificationResult {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const { supabase, employeeId, error, status } = await getSessionEmployee()
-  if (!supabase) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
-  }
+  const { employeeId, error, status } = await getSessionEmployee()
   if (error) {
     return NextResponse.json({ error }, { status: status ?? 503 })
   }
@@ -96,136 +93,147 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Unsupported event type." }, { status: 400 })
   }
 
-  const serviceSupabase = getServiceSupabaseClient()
-  if (!serviceSupabase) {
-    return NextResponse.json({ error: "Service client unavailable." }, { status: 503 })
-  }
-
-  // Fetch the leave request authoritatively
-  const { data: leaveReq, error: reqError } = await serviceSupabase
-    .from("leave_requests")
-    .select(
-      "*, leave_types(name, code), employees!employee_id(first_name, last_name, work_email)"
+  const client = await getServiceClient()
+  try {
+    // Fetch the leave request authoritatively
+    const leaveReq = await queryOne<LeaveRequestRow>(
+      `SELECT lr.*, lt.name AS leave_types_name, lt.code AS leave_types_code,
+              e.first_name AS employees_first_name,
+              e.last_name AS employees_last_name,
+              e.work_email AS employees_work_email,
+              e.manager_id AS employees_manager_id
+       FROM public.leave_requests lr
+       LEFT JOIN public.leave_types lt ON lt.id = lr.leave_type_id
+       LEFT JOIN public.employees e ON e.id = lr.employee_id
+       WHERE lr.id = $1`,
+      [request_id],
     )
-    .eq("id", request_id)
-    .maybeSingle()
 
-  if (reqError || !leaveReq) {
-    return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
-  }
+    if (!leaveReq) {
+      return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
+    }
 
-  const req = leaveReq as LeaveRequestRow
-  const employeeName = `${req.employees?.first_name ?? ""} ${req.employees?.last_name ?? ""}`.trim() || "Employee"
-  const employeeEmail = req.employees?.work_email || ""
-  const leaveTypeName = req.leave_types?.name || "Leave"
-  const leaveTypeCode = req.leave_types?.code || "UNKNOWN"
-  const daysRequested = Number(req.days_requested)
-  const reason = req.reason || undefined
+    const employeeName = `${leaveReq.employees?.first_name ?? ""} ${leaveReq.employees?.last_name ?? ""}`.trim() || "Employee"
+    const employeeEmail = leaveReq.employees?.work_email || ""
+    const leaveTypeName = leaveReq.leave_types?.name || "Leave"
+    const leaveTypeCode = leaveReq.leave_types?.code || "UNKNOWN"
+    const daysRequested = Number(leaveReq.days_requested)
+    const reason = leaveReq.reason || undefined
 
-  // Resolve manager for new submissions
-  let managerEmail: string | null = null
-  if (event === "leave_request_submitted") {
-    if (req.employees?.manager_id) {
-      const { data: manager } = await serviceSupabase
-        .from("employees")
-        .select("first_name, last_name, work_email")
-        .eq("id", req.employees.manager_id)
-        .maybeSingle()
-      if (manager) {
-        managerEmail = manager.work_email
+    // Resolve manager for new submissions
+    let managerEmail: string | null = null
+    if (event === "leave_request_submitted") {
+      if (leaveReq.employees?.manager_id) {
+        const manager = await queryOne<{ work_email: string }>(
+          `SELECT work_email FROM public.employees WHERE id = $1`,
+          [leaveReq.employees.manager_id],
+        )
+        if (manager) {
+          managerEmail = manager.work_email
+        }
       }
     }
-  }
 
-  let result: SendNotificationResult = { ok: true, messageId: undefined, error: null }
+    let result: SendNotificationResult = { ok: true, messageId: undefined, error: null }
 
-  if (event === "leave_request_submitted") {
-    if (!managerEmail) {
-      return NextResponse.json({ error: "Manager email not found." }, { status: 404 })
+    if (event === "leave_request_submitted") {
+      if (!managerEmail) {
+        return NextResponse.json({ error: "Manager email not found." }, { status: 404 })
+      }
+      result = await notifyLeaveSubmitted({
+        requestId: request_id,
+        employeeName,
+        employeeEmail,
+        leaveType: leaveTypeCode,
+        leaveTypeName,
+        startDate: leaveReq.start_date!,
+        endDate: leaveReq.end_date,
+        daysRequested,
+        reason,
+        managerEmail,
+      })
+    } else if (event === "leave_request_approved") {
+      const year = new Date(leaveReq.start_date).getFullYear()
+      const balance = await queryOne<{
+        entitled_days: number
+        carried_over_days: number
+        used_days: number
+        pending_days: number
+      }>(
+        `SELECT entitled_days, carried_over_days, used_days, pending_days
+         FROM public.leave_balances
+         WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3`,
+        [leaveReq.employee_id, leaveReq.leave_type_id, year],
+      )
+
+      let availableDays: number | undefined
+      if (balance) {
+        const entitled = Number(balance.entitled_days) + Number(balance.carried_over_days)
+        const used = Number(balance.used_days)
+        const pending = Number(balance.pending_days)
+        availableDays = Math.max(0, entitled - used - pending)
+      }
+
+      result = await notifyLeaveApproved({
+        requestId: request_id,
+        employeeName,
+        employeeEmail,
+        leaveType: leaveTypeCode,
+        leaveTypeName,
+        startDate: leaveReq.start_date!,
+        endDate: leaveReq.end_date,
+        daysRequested,
+        decidedBy: leaveReq.decided_by || undefined,
+        decidedAt: leaveReq.decided_at || undefined,
+        availableDays,
+      })
+    } else if (event === "leave_request_rejected") {
+      const year = new Date(leaveReq.start_date).getFullYear()
+      const balance = await queryOne<{
+        entitled_days: number
+        carried_over_days: number
+        used_days: number
+        pending_days: number
+      }>(
+        `SELECT entitled_days, carried_over_days, used_days, pending_days
+         FROM public.leave_balances
+         WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3`,
+        [leaveReq.employee_id, leaveReq.leave_type_id, year],
+      )
+
+      let availableDays: number | undefined
+      if (balance) {
+        const entitled = Number(balance.entitled_days) + Number(balance.carried_over_days)
+        const used = Number(balance.used_days)
+        const pending = Number(balance.pending_days)
+        availableDays = Math.max(0, entitled - used - pending)
+      }
+
+      result = await notifyLeaveRejected({
+        requestId: request_id,
+        employeeName,
+        employeeEmail,
+        leaveType: leaveTypeCode,
+        leaveTypeName,
+        startDate: leaveReq.start_date!,
+        endDate: leaveReq.end_date,
+        daysRequested,
+        reason,
+        decidedBy: leaveReq.decided_by || undefined,
+        decidedAt: leaveReq.decided_at || undefined,
+        availableDays,
+      })
     }
-    result = await notifyLeaveSubmitted({
-      requestId: request_id,
-      employeeName,
-      employeeEmail,
-      leaveType: leaveTypeCode,
-      leaveTypeName,
-      startDate: req.start_date!,
-      endDate: req.end_date,
-      daysRequested,
-      reason,
-      managerEmail,
-    })
-  } else if (event === "leave_request_approved") {
-    const year = new Date(req.start_date).getFullYear()
-    const { data: balance } = await serviceSupabase
-      .from("leave_balances")
-      .select("entitled_days, carried_over_days, used_days, pending_days")
-      .eq("employee_id", req.employee_id)
-      .eq("leave_type_id", req.leave_type_id)
-      .eq("year", year)
-      .maybeSingle()
 
-    let availableDays: number | undefined
-    if (balance) {
-      const entitled = Number(balance.entitled_days) + Number(balance.carried_over_days)
-      const used = Number(balance.used_days)
-      const pending = Number(balance.pending_days)
-      availableDays = Math.max(0, entitled - used - pending)
+    if (result?.ok === false) {
+      return NextResponse.json(
+        { ok: true, message: "Notification queued for retry.", error: result.error },
+        { status: 200 }
+      )
     }
 
-    result = await notifyLeaveApproved({
-      requestId: request_id,
-      employeeName,
-      employeeEmail,
-      leaveType: leaveTypeCode,
-      leaveTypeName,
-      startDate: req.start_date!,
-      endDate: req.end_date,
-      daysRequested,
-      decidedBy: req.decided_by || undefined,
-      decidedAt: req.decided_at || undefined,
-      availableDays,
-    })
-  } else if (event === "leave_request_rejected") {
-    const year = new Date(req.start_date).getFullYear()
-    const { data: balance } = await serviceSupabase
-      .from("leave_balances")
-      .select("entitled_days, carried_over_days, used_days, pending_days")
-      .eq("employee_id", req.employee_id)
-      .eq("leave_type_id", req.leave_type_id)
-      .eq("year", year)
-      .maybeSingle()
-
-    let availableDays: number | undefined
-    if (balance) {
-      const entitled = Number(balance.entitled_days) + Number(balance.carried_over_days)
-      const used = Number(balance.used_days)
-      const pending = Number(balance.pending_days)
-      availableDays = Math.max(0, entitled - used - pending)
-    }
-
-    result = await notifyLeaveRejected({
-      requestId: request_id,
-      employeeName,
-      employeeEmail,
-      leaveType: leaveTypeCode,
-      leaveTypeName,
-      startDate: req.start_date!,
-      endDate: req.end_date,
-      daysRequested,
-      reason,
-      decidedBy: req.decided_by || undefined,
-      decidedAt: req.decided_at || undefined,
-      availableDays,
-    })
+    return NextResponse.json({ ok: true, message: "Notification sent." }, { status: 200 })
+  } finally {
+    client.release()
   }
-
-  if (result?.ok === false) {
-    return NextResponse.json(
-      { ok: true, message: "Notification queued for retry.", error: result.error },
-      { status: 200 }
-    )
-  }
-
-  return NextResponse.json({ ok: true, message: "Notification sent." }, { status: 200 })
 }

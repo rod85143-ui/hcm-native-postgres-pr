@@ -1078,33 +1078,3 @@ alter default privileges in schema app grant execute on functions to hcm_app, hc
 grant usage on schema public to hcm_app, hcm_worker, hcm_readonly;
 grant select on all tables in schema public to hcm_readonly;
 alter default privileges in schema public grant select on tables to hcm_readonly;
-
--- migrate:down
-drop table if exists public.notification_delivery cascade;
-drop table if exists public.notification_log cascade;
-drop table if exists public.notifications cascade;
-drop table if exists public.leave_accrual_ledger cascade;
-drop table if exists public.audit_logs cascade;
-drop table if exists public.attendance_adjustments cascade;
-drop table if exists public.attendance_daily cascade;
-drop table if exists public.attendance_raw_punches cascade;
-drop table if exists public.holidays cascade;
-drop table if exists public.leave_requests cascade;
-drop table if exists public.leave_balances cascade;
-drop table if exists public.leave_policies cascade;
-drop table if exists public.leave_types cascade;
-drop table if exists public.leave_settings cascade;
-drop table if exists public.employee_documents cascade;
-drop table if exists public.employee_confidential cascade;
-drop table if exists public.user_roles cascade;
-drop table if exists public.employees cascade;
-drop table if exists public.departments cascade;
-drop table if exists public.locations cascade;
-drop view if exists public.directory_profiles cascade;
-drop schema if exists app cascade;
-drop type if exists public.employment_status cascade;
-drop type if exists public.app_role cascade;
-drop type if exists public.document_type cascade;
-drop type if exists public.leave_request_status cascade;
-drop type if exists public.punch_direction cascade;
-drop type if exists public.attendance_adjustment_status cascade;

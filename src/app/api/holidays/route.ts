@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getHrAdminAccess } from "@/lib/hr-admin"
+import { getServiceClient, queryOne, execute } from "@/lib/db"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -10,7 +11,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
  */
 export async function POST(request: Request) {
   const access = await getHrAdminAccess()
-  if (!access.supabase) {
+  if (access.error) {
     return NextResponse.json({ error: access.error }, { status: access.status ?? 503 })
   }
 
@@ -37,29 +38,41 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Holiday date must be a valid YYYY-MM-DD date." }, { status: 400 })
   }
 
-  const { data, error } = await access.supabase
-    .from("holidays")
-    .insert({ name, holiday_date: holidayDate, is_optional: isOptional })
-    .select("*")
-    .single()
+  const client = await getServiceClient()
+  try {
+    const inserted = await queryOne<{ id: string; name: string; holiday_date: string; is_optional: boolean }>(
+      `INSERT INTO public.holidays (name, holiday_date, is_optional)
+       VALUES ($1, $2, $3)
+       RETURNING *`,
+      [name, holidayDate, isOptional],
+    )
 
-  if (error) {
-    const status = error.code === "23505" ? 409 : error.code === "42501" ? 403 : 500
+    if (!inserted) {
+      return NextResponse.json(
+        { error: "Holiday could not be added." },
+        { status: 500 },
+      )
+    }
+
+    return NextResponse.json(
+      { ok: true, holiday: inserted, message: "Holiday added." },
+      { status: 201 },
+    )
+  } catch (err: any) {
+    client.release()
+    const status = err?.code === "23505" ? 409 : err?.code === "42501" ? 403 : 500
     return NextResponse.json(
       {
         error:
-          error.code === "23505"
+          err?.code === "23505"
             ? "A holiday already exists on that date."
-            : `Holiday could not be added: ${error.message}`,
+            : `Holiday could not be added: ${err?.message}`,
       },
       { status },
     )
+  } finally {
+    client.release()
   }
-
-  return NextResponse.json(
-    { ok: true, holiday: data, message: "Holiday added." },
-    { status: 201 },
-  )
 }
 
 /**
@@ -68,7 +81,7 @@ export async function POST(request: Request) {
  */
 export async function DELETE(request: Request) {
   const access = await getHrAdminAccess()
-  if (!access.supabase) {
+  if (access.error) {
     return NextResponse.json({ error: access.error }, { status: access.status ?? 503 })
   }
 
@@ -83,22 +96,25 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "Provide a valid holiday `id`." }, { status: 400 })
   }
 
-  const { data, error } = await access.supabase
-    .from("holidays")
-    .delete()
-    .eq("id", id)
-    .select("id")
-    .maybeSingle()
-
-  if (error) {
-    return NextResponse.json(
-      { error: `Holiday could not be removed: ${error.message}` },
-      { status: error.code === "42501" ? 403 : 500 },
+  const client = await getServiceClient()
+  try {
+    const deleted = await queryOne<{ id: string }>(
+      `DELETE FROM public.holidays WHERE id = $1 RETURNING id`,
+      [id],
     )
-  }
-  if (!data) {
-    return NextResponse.json({ error: "Holiday not found." }, { status: 404 })
-  }
 
-  return NextResponse.json({ ok: true, message: "Holiday removed." })
+    if (!deleted) {
+      return NextResponse.json({ error: "Holiday not found." }, { status: 404 })
+    }
+
+    return NextResponse.json({ ok: true, message: "Holiday removed." })
+  } catch (err: any) {
+    client.release()
+    return NextResponse.json(
+      { error: `Holiday could not be removed: ${err?.message}` },
+      { status: err?.code === "42501" ? 403 : 500 },
+    )
+  } finally {
+    client.release()
+  }
 }

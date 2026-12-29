@@ -131,7 +131,3 @@ comment on table public.job_queue is
   'Durable task queue for async workers. Workers claim rows with SELECT ... FOR UPDATE SKIP LOCKED.';
 comment on table public.outbox_events is
   'Outbox event log for reliable external message publishing (Slack, Teams, SMTP, etc.).';
-
--- migrate:down
-drop table if exists public.job_queue cascade;
-drop table if exists public.outbox_events cascade;

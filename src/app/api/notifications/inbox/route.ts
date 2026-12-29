@@ -88,10 +88,7 @@ const ALLOWED_EVENT_TYPES = [
 ]
 
 export async function POST(request: Request): Promise<Response> {
-  const { supabase, employeeId, error, status } = await getSessionEmployee()
-  if (!supabase) {
-    return NextResponse.json({ error: error ?? "Supabase unavailable." }, { status: status ?? 503 })
-  }
+  const { employeeId, error, status } = await getSessionEmployee()
   if (error) {
     return NextResponse.json({ error }, { status: status ?? 503 })
   }
@@ -238,21 +235,15 @@ export async function POST(request: Request): Promise<Response> {
  *   unread_only - "true" to return only unread notifications
  */
 export async function GET(request: Request): Promise<Response> {
-  const { supabase, employeeId, error, status } = await getSessionEmployee()
-  if (!supabase) {
+  const { employeeId, error, status } = await getSessionEmployee()
+  if (error) {
     return NextResponse.json(
-      { error: error ?? "Supabase unavailable." },
+      { error: error ?? "Employee mapping required." },
       { status: status ?? 503 },
     )
   }
-  if (error) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
-  }
   if (!employeeId) {
-    return NextResponse.json(
-      { error: "Employee mapping required." },
-      { status: 403 },
-    )
+    return NextResponse.json({ error: "Employee mapping required." }, { status: 403 })
   }
 
   const { searchParams } = new URL(request.url)

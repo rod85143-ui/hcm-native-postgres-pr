@@ -69,12 +69,12 @@ function TopBarContent({
   isHrAdmin,
 }: {
   pathname: string
-  dataMode: "supabase" | "demo"
+  dataMode: "native" | "demo"
   user?: SessionUserChip | null
   profilePath?: string
   isHrAdmin: boolean
 }) {
-  const live = dataMode === "supabase"
+  const live = dataMode === "native"
   const chip = user ?? null
 
   const visibleMobileItems = useMemo(
@@ -103,10 +103,10 @@ function TopBarContent({
                 ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
                 : "bg-amber-50 text-amber-700 ring-amber-200",
             )}
-            title={live ? "Connected to live Supabase data" : "Local demo data active"}
+            title={live ? "Connected to live native data" : "Local demo data active"}
           >
             <Database className="h-3.5 w-3.5" aria-hidden="true" />
-            {live ? "Live Supabase" : "Demo data"}
+            {live ? "Live native" : "Demo data"}
           </span>
 
           {/* Signed-in user chip (session user) */}
@@ -182,7 +182,7 @@ export default function TopBar({
   profilePath,
   isHrAdmin = false,
 }: {
-  dataMode: "supabase" | "demo"
+  dataMode: "native" | "demo"
   user?: SessionUserChip | null
   profilePath?: string
   isHrAdmin?: boolean

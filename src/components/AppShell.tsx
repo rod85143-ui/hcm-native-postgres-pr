@@ -19,7 +19,7 @@ export default function AppShell({
   isHrAdmin = false,
 }: {
   children: React.ReactNode
-  dataMode: "supabase" | "demo"
+  dataMode: "native" | "demo"
   user?: SessionUserChip | null
   isHrAdmin?: boolean
 }) {

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server"
-import { getServiceSupabaseClient } from "@/lib/supabase/server"
+import { getServiceClient, queryOne, query } from "@/lib/db"
 import {
   notifyLeaveSubmitted,
   notifyLeaveApproved,
@@ -10,14 +10,14 @@ import {
 /**
  * POST /api/webhooks/leave-requests
  *
- * Webhook endpoint for Supabase Database Webhooks on leave_requests
+ * Webhook endpoint for Database Webhooks on leave_requests
  * INSERT and UPDATE events. The webhook is triggered by pg_net.http_post
- * from PostgreSQL triggers (migration 00027).
+ * from PostgreSQL triggers.
  *
  * Security:
  * - Validates the webhook signature using NOTIFICATION_WEBHOOK_SECRET
- * - Never trusts client-supplied data; re-fetches authoritative data from Supabase
- * - Uses service-role Supabase client for server-side reads (bypasses RLS)
+ * - Never trusts client-supplied data; re-fetches authoritative data
+ * - Uses service client for server-side reads
  * - Idempotent: notification_log prevents duplicate notifications
  *
  * Event mapping:
@@ -32,7 +32,6 @@ const WEBHOOK_SECRET = process.env.NOTIFICATION_WEBHOOK_SECRET
 
 /**
  * Verify the webhook signature using the shared secret.
- * Supabase sends the secret in the Authorization header as Bearer token.
  */
 function verifyWebhookSignature(authHeader: string | null): boolean {
   if (!WEBHOOK_SECRET) return false
@@ -45,72 +44,77 @@ function verifyWebhookSignature(authHeader: string | null): boolean {
  * Uses a single self-join query instead of N+1 sequential queries.
  */
 async function resolveManagerEmail(
-  supabase: ReturnType<typeof getServiceSupabaseClient>,
   employeeId: string
 ): Promise<{ email: string | null; name: string | null }> {
-  const { data: manager } = await (supabase as any)
-    .from("employees")
-    .select("manager:manager_id(first_name, last_name, work_email)")
-    .eq("id", employeeId)
-    .maybeSingle()
+  const manager = await queryOne<{
+    manager_first_name: string | null
+    manager_last_name: string | null
+    manager_work_email: string | null
+  }>(
+    `SELECT m.first_name AS manager_first_name,
+            m.last_name AS manager_last_name,
+            m.work_email AS manager_work_email
+     FROM public.employees e
+     LEFT JOIN public.employees m ON m.id = e.manager_id
+     WHERE e.id = $1`,
+    [employeeId],
+  )
 
-  if (!manager || !manager.manager) {
+  if (!manager || !manager.manager_work_email) {
     return { email: null, name: null }
   }
 
   return {
-    email: manager.manager.work_email || null,
-    name: `${manager.manager.first_name ?? ""} ${manager.manager.last_name ?? ""}`.trim() || null,
+    email: manager.manager_work_email,
+    name: `${manager.manager_first_name ?? ""} ${manager.manager_last_name ?? ""}`.trim() || null,
   }
 }
 
 /**
  * Resolve HR admin emails for escalation notifications.
  */
-async function resolveHrAdminEmails(
-  supabase: ReturnType<typeof getServiceSupabaseClient>
-): Promise<Array<{ email: string; name: string }>> {
-  const { data: hrAdmins } = await (supabase as any)
-    .from("user_roles")
-    .select(
-      "employee_id, role, employees(first_name, last_name, work_email)"
-    )
-    .in("role", ["hr_admin", "super_admin"])
+async function resolveHrAdminEmails(): Promise<Array<{ email: string; name: string }>> {
+  const rows = await query<{
+    employee_id: string
+    role: string
+    first_name: string | null
+    last_name: string | null
+    work_email: string | null
+  }>(
+    `SELECT ur.employee_id, ur.role,
+            e.first_name, e.last_name, e.work_email
+     FROM public.user_roles ur
+     LEFT JOIN public.employees e ON e.id = ur.employee_id
+     WHERE ur.role IN ('hr_admin', 'super_admin')
+       AND e.work_email IS NOT NULL
+       AND ur.role <> 'super_admin'`,
+  )
 
-  if (!hrAdmins) return []
-
-  return hrAdmins
-    .filter(
-      (ur: any) =>
-        ur.employees && ur.employees.work_email && ur.role !== "super_admin"
-    )
-    .map((ur: any) => ({
-      email: ur.employees.work_email,
-      name: `${ur.employees.first_name} ${ur.employees.last_name}`,
-    }))
+  return (rows ?? []).map((ur) => ({
+    email: ur.work_email!,
+    name: `${ur.first_name ?? ""} ${ur.last_name ?? ""}`.trim(),
+  }))
 }
 
 /**
  * Check if a leave request exceeds the escalation threshold for its leave type.
- * Uses a single query with ORDER BY/LIMIT instead of N+1 sequential queries.
  */
 async function checkEscalationThreshold(
-  supabase: ReturnType<typeof getServiceSupabaseClient>,
   leaveTypeId: string,
   departmentId: string | null,
   daysRequested: number
 ): Promise<boolean> {
-  const { data: policy } = await (supabase as any)
-    .from("leave_policies")
-    .select("escalation_threshold_days")
-    .eq("leave_type_id", leaveTypeId)
-    .or(`department_id.eq.${departmentId},department_id.is.null`)
-    .order("department_id", { ascending: false })
-    .limit(1)
-    .maybeSingle()
+  const policy = await queryOne<{ escalation_threshold_days: number }>(
+    `SELECT escalation_threshold_days
+     FROM public.leave_policies
+     WHERE leave_type_id = $1
+       AND (department_id = $2 OR department_id IS NULL)
+     ORDER BY department_id DESC NULLS LAST
+     LIMIT 1`,
+    [leaveTypeId, departmentId],
+  )
 
-  const threshold = (policy as any)?.escalation_threshold_days
-
+  const threshold = policy?.escalation_threshold_days
   if (threshold === null || threshold === undefined) return false
   return daysRequested > threshold
 }
@@ -119,18 +123,21 @@ async function checkEscalationThreshold(
  * Get available days for an employee/leave type/year.
  */
 async function getAvailableDays(
-  supabase: ReturnType<typeof getServiceSupabaseClient>,
   employeeId: string,
   leaveTypeId: string,
   year: number
 ): Promise<number | undefined> {
-  const { data: balance } = await (supabase as any)
-    .from("leave_balances")
-    .select("entitled_days, carried_over_days, used_days, pending_days")
-    .eq("employee_id", employeeId)
-    .eq("leave_type_id", leaveTypeId)
-    .eq("year", year)
-    .maybeSingle()
+  const balance = await queryOne<{
+    entitled_days: number
+    carried_over_days: number
+    used_days: number
+    pending_days: number
+  }>(
+    `SELECT entitled_days, carried_over_days, used_days, pending_days
+     FROM public.leave_balances
+     WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3`,
+    [employeeId, leaveTypeId, year],
+  )
 
   if (!balance) return undefined
 
@@ -177,34 +184,53 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Unsupported table." }, { status: 400 })
   }
 
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase service client unavailable." }, { status: 503 })
-  }
-
   // Fetch the current state of the leave request authoritatively
-  const { data: leaveReq, error: reqError } = await (supabase as any)
-    .from("leave_requests")
-    .select(
-      "*, leave_types(name, code), employees!employee_id(first_name, last_name, work_email, manager_id, department_id)"
-    )
-    .eq("id", record_id)
-    .maybeSingle()
+  const leaveReq = await queryOne<{
+    id: string
+    employee_id: string
+    leave_type_id: string
+    start_date: string
+    end_date: string
+    days_requested: number
+    reason?: string | null
+    status: string
+    decided_by?: string | null
+    decided_at?: string | null
+    leave_types?: { name: string; code: string } | null
+    employees?: {
+      first_name?: string | null
+      last_name?: string | null
+      work_email?: string | null
+      manager_id?: string | null
+      department_id?: string | null
+    } | null
+  }>(
+    `SELECT lr.*, lt.name AS leave_types_name, lt.code AS leave_types_code,
+            e.first_name AS employees_first_name,
+            e.last_name AS employees_last_name,
+            e.work_email AS employees_work_email,
+            e.manager_id AS employees_manager_id,
+            e.department_id AS employees_department_id
+     FROM public.leave_requests lr
+     LEFT JOIN public.leave_types lt ON lt.id = lr.leave_type_id
+     LEFT JOIN public.employees e ON e.id = lr.employee_id
+     WHERE lr.id = $1`,
+    [record_id],
+  )
 
-  if (reqError || !leaveReq) {
+  if (!leaveReq) {
     return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
   }
 
-  const req = leaveReq as any
-  const employeeName = `${req.employees?.first_name ?? ""} ${req.employees?.last_name ?? ""}`.trim() || "Employee"
-  const employeeEmail = req.employees?.work_email || ""
-  const leaveTypeName = req.leave_types?.name || "Leave"
-  const leaveTypeCode = req.leave_types?.code || "UNKNOWN"
-  const daysRequested = Number(req.days_requested)
-  const reason = req.reason || undefined
+  const employeeName = `${leaveReq.employees?.first_name ?? ""} ${leaveReq.employees?.last_name ?? ""}`.trim() || "Employee"
+  const employeeEmail = leaveReq.employees?.work_email || ""
+  const leaveTypeName = leaveReq.leave_types?.name || "Leave"
+  const leaveTypeCode = leaveReq.leave_types?.code || "UNKNOWN"
+  const daysRequested = Number(leaveReq.days_requested)
+  const reason = leaveReq.reason || undefined
 
   // Resolve manager
-  const manager = await resolveManagerEmail(supabase, req.employee_id)
+  const manager = await resolveManagerEmail(leaveReq.employee_id)
 
   // Determine the event type and send appropriate notification
   let result: any = null
@@ -218,8 +244,8 @@ export async function POST(request: Request): Promise<Response> {
         employeeEmail,
         leaveType: leaveTypeCode,
         leaveTypeName,
-        startDate: req.start_date,
-        endDate: req.end_date,
+        startDate: leaveReq.start_date,
+        endDate: leaveReq.end_date,
         daysRequested,
         reason,
         managerEmail: manager.email,
@@ -228,14 +254,13 @@ export async function POST(request: Request): Promise<Response> {
 
     // Check escalation threshold
     const exceedsThreshold = await checkEscalationThreshold(
-      supabase,
-      req.leave_type_id,
-      req.employees?.department_id || null,
+      leaveReq.leave_type_id,
+      leaveReq.employees?.department_id || null,
       daysRequested
     )
 
     if (exceedsThreshold) {
-      const hrAdmins = await resolveHrAdminEmails(supabase)
+      const hrAdmins = await resolveHrAdminEmails()
       for (const hr of hrAdmins) {
         await notifyHrEscalation({
           requestId: record_id,
@@ -243,8 +268,8 @@ export async function POST(request: Request): Promise<Response> {
           employeeEmail,
           leaveType: leaveTypeCode,
           leaveTypeName,
-          startDate: req.start_date,
-          endDate: req.end_date,
+          startDate: leaveReq.start_date,
+          endDate: leaveReq.end_date,
           daysRequested,
           reason,
           hrEmail: hr.email,
@@ -254,7 +279,7 @@ export async function POST(request: Request): Promise<Response> {
     }
   } else if (event === "UPDATE") {
     const oldStatus = (old_data as any)?.status
-    const newStatus = req.status
+    const newStatus = leaveReq.status
 
     // Only send notifications on status transitions
     if (oldStatus === newStatus) {
@@ -262,11 +287,10 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (newStatus === "approved") {
-      const year = new Date(req.start_date).getFullYear()
+      const year = new Date(leaveReq.start_date).getFullYear()
       const availableDays = await getAvailableDays(
-        supabase,
-        req.employee_id,
-        req.leave_type_id,
+        leaveReq.employee_id,
+        leaveReq.leave_type_id,
         year
       )
 
@@ -276,19 +300,18 @@ export async function POST(request: Request): Promise<Response> {
         employeeEmail,
         leaveType: leaveTypeCode,
         leaveTypeName,
-        startDate: req.start_date,
-        endDate: req.end_date,
+        startDate: leaveReq.start_date,
+        endDate: leaveReq.end_date,
         daysRequested,
-        decidedBy: req.decided_by || undefined,
-        decidedAt: req.decided_at || undefined,
+        decidedBy: leaveReq.decided_by || undefined,
+        decidedAt: leaveReq.decided_at || undefined,
         availableDays,
       })
     } else if (newStatus === "rejected") {
-      const year = new Date(req.start_date).getFullYear()
+      const year = new Date(leaveReq.start_date).getFullYear()
       const availableDays = await getAvailableDays(
-        supabase,
-        req.employee_id,
-        req.leave_type_id,
+        leaveReq.employee_id,
+        leaveReq.leave_type_id,
         year
       )
 
@@ -298,12 +321,12 @@ export async function POST(request: Request): Promise<Response> {
         employeeEmail,
         leaveType: leaveTypeCode,
         leaveTypeName,
-        startDate: req.start_date,
-        endDate: req.end_date,
+        startDate: leaveReq.start_date,
+        endDate: leaveReq.end_date,
         daysRequested,
         reason,
-        decidedBy: req.decided_by || undefined,
-        decidedAt: req.decided_at || undefined,
+        decidedBy: leaveReq.decided_by || undefined,
+        decidedAt: leaveReq.decided_at || undefined,
         availableDays,
       })
     } else if (newStatus === "cancelled") {

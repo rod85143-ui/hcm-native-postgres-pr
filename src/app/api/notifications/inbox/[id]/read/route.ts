@@ -13,15 +13,12 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
   const { id } = await params
-  const { supabase, employeeId, error, status } = await getSessionEmployee()
-  if (!supabase) {
+  const { employeeId, error, status } = await getSessionEmployee()
+  if (error) {
     return NextResponse.json(
-      { error: error ?? "Supabase unavailable." },
+      { error: error ?? "Employee mapping required." },
       { status: status ?? 503 },
     )
-  }
-  if (error) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
   }
   if (!employeeId) {
     return NextResponse.json(

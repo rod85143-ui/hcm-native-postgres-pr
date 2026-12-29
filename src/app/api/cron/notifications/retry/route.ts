@@ -22,7 +22,6 @@
  */
 
 import { NextResponse } from "next/server"
-import { getServiceSupabaseClient } from "@/lib/supabase/server"
 import { processPendingNotifications } from "@/lib/notifications"
 
 export const runtime = "nodejs"
@@ -35,14 +34,6 @@ export async function POST(request: Request): Promise<Response> {
   const expected = `Bearer ${process.env.CRON_SECRET}`
   if (!auth || auth !== expected || !process.env.CRON_SECRET) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-  }
-
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) {
-    return NextResponse.json(
-      { error: "Supabase service client unavailable." },
-      { status: 503 },
-    )
   }
 
   // ---------------------------------------------------------------------------

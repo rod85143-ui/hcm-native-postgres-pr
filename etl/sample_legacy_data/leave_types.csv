@@ -1,5 +1,0 @@
-leave_type_code,leave_type_name,is_paid,accrual_rate_days_per_month
-AL,Annual Leave,YES,1.75
-SL,Sick Leave,YES,1.00
-CL,Casual Leave,YES,0.75
-UL,Unpaid Leave,NO,0

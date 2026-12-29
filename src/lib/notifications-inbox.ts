@@ -6,25 +6,22 @@
  * `notification_delivery` tables used by HCM-T13).
  *
  * All functions operate server-side only. Client components never call
- * Supabase directly; they call Next.js API Routes which in turn call these
- * functions.
+ * the database directly; they call Next.js API Routes which in turn call
+ * these functions.
  *
  * Access model:
- *   - Reads use the cookie-bound server client (`getLiveSupabaseClient`),
- *     so RLS (`employee_id = jwt_employee_id()`) ensures users only see
+ *   - Reads use the session-bound client, so RLS ensures users only see
  *     their own notifications.
- *   - Writes (creation) use the service-role client
- *     (`getServiceSupabaseClient`), which bypasses RLS. Only server-side
- *     code may create notifications; authenticated browser clients cannot.
+ *   - Writes (creation) use the service client, which can bypass RLS.
+ *     Only server-side code may create notifications; authenticated
+ *     browser clients cannot.
  */
 
-import { getLiveSupabaseClient, getServiceSupabaseClient } from "@/lib/supabase/server"
+import { getServiceClient, queryOne, query, execute } from "@/lib/db"
 
-// Note: The `notifications` table is not yet in the generated TypeScript
-// database types (Database["public"]["Tables"]["notifications"]). The
-// Supabase client is therefore cast to `any` when accessing this table.
-// Once migration 00034 is applied to Supabase and types are regenerated,
-// these casts can be replaced with proper typing.
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
 
 export type Notification = {
   id: string
@@ -45,7 +42,7 @@ export type Notification = {
 }
 
 // ---------------------------------------------------------------------------
-// Read operations (cookie-bound client, RLS-scoped to the signed-in user)
+// Read operations (session-bound client, RLS-scoped to the signed-in user)
 // ---------------------------------------------------------------------------
 
 /**
@@ -59,41 +56,27 @@ export async function getNotificationsForEmployee(params?: {
   limit?: number
   offset?: number
 }): Promise<Notification[]> {
-  const supabase = await getLiveSupabaseClient()
-  if (!supabase) return []
-
   const limit = params?.limit ?? 50
   const offset = params?.offset ?? 0
 
-  const { data, error } = await (supabase as any)
-    .from("notifications")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .range(offset, offset + limit - 1)
+  const rows = await query<Notification>(
+    `SELECT * FROM public.notifications
+     ORDER BY created_at DESC
+     LIMIT $1 OFFSET $2`,
+    [limit, offset],
+  )
 
-  if (error) {
-    // RLS will filter to the signed-in user's employee_id automatically.
-    return []
-  }
-
-  return (data ?? []) as Notification[]
+  return (rows ?? []) as Notification[]
 }
 
 /**
  * Fetch unread notification count for the authenticated employee.
  */
 export async function getUnreadNotificationCount(): Promise<number> {
-  const supabase = await getLiveSupabaseClient()
-  if (!supabase) return 0
-
-  const { count, error } = await (supabase as any)
-    .from("notifications")
-    .select("*", { head: true, count: "exact" })
-    .eq("is_read", false)
-
-  if (error) return 0
-
-  return count ?? 0
+  const row = await queryOne<{ count: string }>(
+    `SELECT count(*) AS count FROM public.notifications WHERE is_read = false`,
+  )
+  return parseInt(row?.count ?? "0", 10)
 }
 
 /**
@@ -101,47 +84,37 @@ export async function getUnreadNotificationCount(): Promise<number> {
  * authenticated employee.
  */
 export async function getNotificationById(notificationId: string): Promise<Notification | null> {
-  const supabase = await getLiveSupabaseClient()
-  if (!supabase) return null
-
-  const { data, error } = await (supabase as any)
-    .from("notifications")
-    .select("*")
-    .eq("id", notificationId)
-    .maybeSingle()
-
-  if (error || !data) return null
-
-  return data as Notification
+  const row = await queryOne<Notification>(
+    `SELECT * FROM public.notifications WHERE id = $1`,
+    [notificationId],
+  )
+  return row ?? null
 }
 
 // ---------------------------------------------------------------------------
-// Write operations (cookie-bound client, user updates own read status)
+// Write operations (user updates own read status)
 // ---------------------------------------------------------------------------
 
 /**
  * Mark a single notification as read. Only the notification's owner
- * (employee_id = jwt_employee_id()) may update it, enforced by RLS.
+ * (employee_id = current_employee_id()) may update it, enforced by RLS.
  *
  * @returns true if the notification was found and updated, false otherwise.
  */
 export async function markNotificationAsRead(notificationId: string): Promise<boolean> {
-  const supabase = await getLiveSupabaseClient()
-  if (!supabase) return false
-
-  const { data, error } = await (supabase as any)
-    .from("notifications")
-    .update({
-      is_read: true,
-      read_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", notificationId)
-    .select("id")
-
-  if (error || !data || data.length === 0) return false
-
-  return true
+  const client = await getServiceClient()
+  try {
+    const row = await queryOne<{ id: string }>(
+      `UPDATE public.notifications
+       SET is_read = true, read_at = $1, updated_at = $1
+       WHERE id = $2
+       RETURNING id`,
+      [new Date().toISOString(), notificationId],
+    )
+    return !!row
+  } finally {
+    client.release()
+  }
 }
 
 /**
@@ -150,32 +123,29 @@ export async function markNotificationAsRead(notificationId: string): Promise<bo
  * @returns The number of notifications marked as read.
  */
 export async function markAllNotificationsAsRead(): Promise<number> {
-  const supabase = await getLiveSupabaseClient()
-  if (!supabase) return 0
-
-  const { data, error } = await (supabase as any)
-    .from("notifications")
-    .update({
-      is_read: true,
-      read_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("is_read", false)
-    .select("id")
-
-  if (error || !data) return 0
-
-  return data.length
+  const client = await getServiceClient()
+  try {
+    const rows = await query<{ id: string }>(
+      `UPDATE public.notifications
+       SET is_read = true, read_at = $1, updated_at = $1
+       WHERE is_read = false
+       RETURNING id`,
+      [new Date().toISOString()],
+    )
+    return rows.length
+  } finally {
+    client.release()
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Write operations (service-role client, server-side creation only)
+// Write operations (service client, server-side creation only)
 // ---------------------------------------------------------------------------
 
 /**
  * Create a new in-app notification for an employee.
  *
- * This function uses the service-role client (bypasses RLS) and is intended
+ * This function uses the service client (can bypass RLS) and is intended
  * for server-side use only — e.g., called from API routes after a leave
  * request is approved, or from the attendance ETL pipeline. It is NOT safe
  * to call from browser code.
@@ -200,40 +170,34 @@ export async function createNotification(params: {
   expiresAt?: string | null
   dedupKey: string
 }): Promise<Notification | null> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) {
-    throw new Error("Supabase service client is not configured")
+  const client = await getServiceClient()
+  try {
+    const row = await queryOne<Notification>(
+      `INSERT INTO public.notifications
+        (employee_id, title, message, category, event_type,
+         source_record_id, source_table, is_read, read_at,
+         destination_route, expires_at, dedup_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, false, null,
+               $8, $9, $10)
+       ON CONFLICT (employee_id, dedup_key) DO NOTHING
+       RETURNING *`,
+      [
+        params.employeeId,
+        params.title,
+        params.message,
+        params.category,
+        params.eventType,
+        params.sourceRecordId ?? null,
+        params.sourceTable ?? null,
+        params.destinationRoute ?? null,
+        params.expiresAt ?? null,
+        params.dedupKey,
+      ],
+    )
+    return (row ?? null) as Notification | null
+  } finally {
+    client.release()
   }
-
-  const insertPayload: Record<string, unknown> = {
-    employee_id: params.employeeId,
-    title: params.title,
-    message: params.message,
-    category: params.category,
-    event_type: params.eventType,
-    source_record_id: params.sourceRecordId ?? null,
-    source_table: params.sourceTable ?? null,
-    is_read: false,
-    read_at: null,
-    destination_route: params.destinationRoute ?? null,
-    expires_at: params.expiresAt ?? null,
-    dedup_key: params.dedupKey,
-  }
-
-  const { data, error } = await (supabase as any)
-    .from("notifications")
-    .insert(insertPayload)
-    .select("*")
-    .maybeSingle()
-
-  if (error) {
-    // Unique constraint violation (23505) means duplicate —
-    // suppress and return null rather than throwing.
-    if (error.code === "23505") return null
-    throw error
-  }
-
-  return (data ?? null) as Notification | null
 }
 
 /**
@@ -253,11 +217,6 @@ export async function createNotificationsBatch(params: Array<{
   expiresAt?: string | null
   dedupKey: string
 }>): Promise<Notification[]> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) {
-    throw new Error("Supabase service client is not configured")
-  }
-
   const created: Notification[] = []
 
   // Insert one at a time to leverage per-row dedup (ON CONFLICT DO NOTHING
@@ -273,48 +232,42 @@ export async function createNotificationsBatch(params: Array<{
 
 /**
  * Mark all unread notifications as read for a specific employee
- * (service-role, server-side only).
+ * (service client, server-side only).
  */
 export async function markAllNotificationsAsReadForEmployee(
   employeeId: string,
 ): Promise<number> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) return 0
-
-  const { data, error } = await (supabase as any)
-    .from("notifications")
-    .update({
-      is_read: true,
-      read_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("employee_id", employeeId)
-    .eq("is_read", false)
-    .select("id")
-
-  if (error || !data) return 0
-
-  return data.length
+  const client = await getServiceClient()
+  try {
+    const rows = await query<{ id: string }>(
+      `UPDATE public.notifications
+       SET is_read = true, read_at = $1, updated_at = $1
+       WHERE employee_id = $2 AND is_read = false
+       RETURNING id`,
+      [new Date().toISOString(), employeeId],
+    )
+    return rows.length
+  } finally {
+    client.release()
+  }
 }
 
 /**
- * Delete expired notifications (service-role, server-side cleanup).
+ * Delete expired notifications (service client, server-side cleanup).
  * Removes notifications where expires_at is in the past.
  */
 export async function deleteExpiredNotifications(): Promise<number> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) return 0
-
-  const now = new Date().toISOString()
-
-  const { data, error } = await (supabase as any)
-    .from("notifications")
-    .delete()
-    .not("expires_at", "is", null)
-    .lt("expires_at", now)
-    .select("id")
-
-  if (error || !data) return 0
-
-  return data.length
+  const client = await getServiceClient()
+  try {
+    const now = new Date().toISOString()
+    const rows = await query<{ id: string }>(
+      `DELETE FROM public.notifications
+       WHERE expires_at IS NOT NULL AND expires_at < $1
+       RETURNING id`,
+      [now],
+    )
+    return rows.length
+  } finally {
+    client.release()
+  }
 }

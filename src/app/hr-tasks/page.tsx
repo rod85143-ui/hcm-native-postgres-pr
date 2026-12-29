@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 export default async function HrTasksPage() {
   if (!isLocalDemoMode()) {
     const access = await getHrAdminAccess()
-    if (!access.supabase) {
+    if (access.error) {
       return (
         <div className="space-y-5">
           <h2 className="text-lg font-semibold text-foreground">HR tasks</h2>
@@ -43,7 +43,7 @@ export default async function HrTasksPage() {
             persisted. Live records require an HR administrator session. Every
             authorized edit writes a JSONB before/after diff into{" "}
             <code className="rounded bg-amber-100 px-1 font-mono text-[11px]">audit_logs</code>{" "}
-            with your <code className="rounded bg-amber-100 px-1 font-mono text-[11px]">auth.uid()</code>.
+            with your session context.
           </p>
         </Alert>
       ) : null}
@@ -52,7 +52,7 @@ export default async function HrTasksPage() {
         integrity={tasks.integrity}
         balances={leave.balances}
         pendingRequests={tasks.pendingRequests}
-        live={tasks.dataMode === "supabase"}
+        live={tasks.dataMode === "native"}
       />
     </div>
   )

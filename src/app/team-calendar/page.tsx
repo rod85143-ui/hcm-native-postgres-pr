@@ -16,7 +16,6 @@ import {
   getVisibilityScope,
   getHolidayCalendar,
 } from "@/lib/data"
-import { getLiveSupabaseClient } from "@/lib/supabase/server"
 import { isLocalDemoMode } from "@/lib/app-config"
 import {
   Calendar as CalendarIcon,
@@ -111,24 +110,7 @@ function getEntryBadge(entry: CalendarDay): {
 }
 
 export default async function TeamCalendarPage() {
-  const supabase = await getLiveSupabaseClient()
   const scope = await getVisibilityScope()
-
-  if (!supabase && !isLocalDemoMode()) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px]">
-        <div className="flex flex-col items-center justify-center text-center p-8">
-          <div className="w-12 h-12 rounded-xl bg-slate-100 flex items-center justify-center mb-4">
-            <CalendarIcon className="w-6 h-6 text-slate-500" />
-          </div>
-          <h2 className="text-xl font-semibold text-foreground">Team Calendar</h2>
-          <p className="text-sm text-muted mt-2">
-            Live calendar requires a signed-in Supabase session.
-          </p>
-        </div>
-      </div>
-    )
-  }
 
   const today = new Date()
   const monthStart = formatDate(startOfMonth(today))
@@ -136,23 +118,17 @@ export default async function TeamCalendarPage() {
   const firstOfMonth = new Date(monthStart)
   const days = eachDayOfInterval({ start: new Date(monthStart), end: new Date(monthEnd) })
 
-  const flatEntries: CalendarDay[] = supabase
-    ? await getTeamCalendar(supabase, scope, monthStart, monthEnd)
-    : []
+  const flatEntries: CalendarDay[] = await getTeamCalendar(scope, monthStart, monthEnd)
 
-  const holidayEntries: CalendarDay[] = supabase
-    ? await getHolidayCalendar(supabase, monthStart, monthEnd).then((hs) =>
-        hs.map((h) => ({
-          date: h.date,
-          employee_id: "",
-          employee_name: "",
-          attendance_status: null,
-          leave_status: null,
-          is_holiday: true,
-          holiday_name: h.name,
-        }))
-      )
-    : []
+  const holidayEntries: CalendarDay[] = (await getHolidayCalendar(monthStart, monthEnd)).map((h) => ({
+    date: h.date,
+    employee_id: "",
+    employee_name: "",
+    attendance_status: null,
+    leave_status: null,
+    is_holiday: true,
+    holiday_name: h.name,
+  }))
 
   const byDate = new Map<string, CalendarDay[]>()
   for (const cd of [...flatEntries, ...holidayEntries]) {

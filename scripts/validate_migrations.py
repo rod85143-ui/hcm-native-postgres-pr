@@ -545,6 +545,131 @@ def run_checks(db):
         unmatched_claims[:160],
     )
 
+    # -------------------------------------------------------- T23. Payroll RLS + Immutability
+    # Applies dbmate migrations (db/migrations/) and validates:
+    #   T23-A1: all migrations apply cleanly
+    #   T23-B1/B2: standard employee sees 0 peer compensation/bank rows
+    #   T23-C1/C2: Postgres rejects UPDATE/DELETE on locked payslips
+    #   T23-C3: Postgres allows UPDATE on in_review payslip
+    try:
+        for m in sorted((ROOT / "db" / "migrations").glob("*.sql")):
+            run(open(m).read())
+        check("T23-A1: all dbmate migrations applied cleanly", True)
+    except Exception as exc:  # noqa: BLE001
+        check("T23-A1: dbmate migrations failed", False, str(exc)[:400])
+        return finish()
+
+    # Set up test employees
+    run("""
+        insert into public.employees (id, employee_code, first_name, last_name, work_email, title, employment_status, hire_date)
+        values
+          ('eeee0001-0000-4000-8000-000000000001', 'EMP-PAY-001', 'Payroll', 'Employee', 'payroll.emp@example.com', 'Payroll Staff', 'active', date '2026-01-01'),
+          ('eeee0002-0000-4000-8000-000000000002', 'EMP-PAY-002', 'Other', 'Employee', 'other.emp@example.com', 'Other Staff', 'active', date '2026-01-01')
+        on conflict (id) do nothing;
+    """)
+    run("""
+        insert into public.user_roles (employee_id, role)
+        values
+          ('eeee0001-0000-4000-8000-000000000001', 'employee'),
+          ('eeee0002-0000-4000-8000-000000000002', 'employee')
+        on conflict (employee_id) do nothing;
+    """)
+
+    # Insert peer compensation + bank account data (belongs to eeee0002)
+    run("""
+        insert into public.compensation_structures (employee_id, effective_from, effective_to, base_salary)
+        values ('eeee0002-0000-4000-8000-000000000002', date '2026-01-01', date '2026-12-31', 50000.00);
+    """)
+    run("""
+        insert into public.employee_bank_accounts (employee_id, bank_name, account_name, account_number)
+        values ('eeee0002-0000-4000-8000-000000000002', 'Test Bank', 'Other Employee', '1234567890');
+    """)
+
+    # ---- T23-B: Standard employee RLS ----
+    run("reset role;")
+    run("set role authenticated;")
+    emp_claims = json.dumps({
+        "sub": "eeee0001-0000-4000-8000-000000000001",
+        "role": "authenticated",
+        "user_role": "employee",
+        "employee_id": "eeee0001-0000-4000-8000-000000000001",
+    })
+    run(f"select set_config('request.jwt.claims', '{emp_claims}', false);")
+
+    peer_comp = scalar(
+        "select count(*) from public.compensation_structures where employee_id <> 'eeee0001-0000-4000-8000-000000000001'"
+    )
+    check("T23-B1: standard employee sees 0 peer compensation_structures rows",
+          peer_comp == 0, f"got {peer_comp}")
+
+    peer_bank = scalar(
+        "select count(*) from public.employee_bank_accounts where employee_id <> 'eeee0001-0000-4000-8000-000000000001'"
+    )
+    check("T23-B2: standard employee sees 0 peer employee_bank_accounts rows",
+          peer_bank == 0, f"got {peer_bank}")
+
+    # ---- T23-C: Immutability trigger on locked payslips ----
+    run("reset role;")
+    run("set role authenticated;")
+    run(f"select set_config('request.jwt.claims', '{hr_claims}', false);")
+
+    # Create locked payroll run + payslip
+    run("""
+        insert into public.payroll_runs (id, run_name, pay_period_from, pay_period_to, pay_date, status, created_by)
+        values ('rrrr0001-0000-4000-8000-000000000001', 'Locked Payroll Run', date '2026-01-01', date '2026-01-31', date '2026-02-05', 'locked', '{HR_SANA}')
+        on conflict (id) do nothing;
+    """)
+    run("""
+        insert into public.payslips (id, payroll_run_id, employee_id, gross_pay, net_pay, line_items, status)
+        values ('pppp0001-0000-4000-8000-000000000001', 'rrrr0001-0000-4000-8000-000000000001', 'eeee0001-0000-4000-8000-000000000001', 50000.00, 40000.00, '{"basic": 50000}'::jsonb, 'confirmed');
+    """)
+
+    # UPDATE on locked payslip should be rejected
+    locked_update_denied = False
+    try:
+        run("update public.payslips set gross_pay = 60000.00 where id = 'pppp0001-0000-4000-8000-000000000001';")
+    except Exception:  # noqa: BLE001
+        locked_update_denied = True
+        conn.rollback()
+    finally:
+        run("reset role;")
+    check("T23-C1: Postgres rejects UPDATE on locked payslip", locked_update_denied)
+
+    # DELETE on locked payslip should be rejected
+    locked_delete_denied = False
+    try:
+        run("delete from public.payslips where id = 'pppp0001-0000-4000-8000-000000000001';")
+    except Exception:  # noqa: BLE001
+        locked_delete_denied = True
+        conn.rollback()
+    finally:
+        run("reset role;")
+    check("T23-C2: Postgres rejects DELETE on locked payslip", locked_delete_denied)
+
+    # in_review payslip CAN be updated
+    run("set role authenticated;")
+    run(f"select set_config('request.jwt.claims', '{hr_claims}', false);")
+    run("""
+        insert into public.payroll_runs (id, run_name, pay_period_from, pay_period_to, pay_date, status, created_by)
+        values ('rrrr0002-0000-4000-8000-000000000002', 'In Review Payroll Run', date '2026-02-01', date '2026-02-28', date '2026-03-05', 'in_review', '{HR_SANA}')
+        on conflict (id) do nothing;
+    """)
+    run("""
+        insert into public.payslips (id, payroll_run_id, employee_id, gross_pay, net_pay, line_items, status)
+        values ('pppp0002-0000-4000-8000-000000000002', 'rrrr0002-0000-4000-8000-000000000002', 'eeee0001-0000-4000-8000-000000000001', 50000.00, 40000.00, '{"basic": 50000}'::jsonb, 'draft');
+    """)
+
+    in_review_update_ok = False
+    try:
+        run("update public.payslips set gross_pay = 55000.00 where id = 'pppp0002-0000-4000-8000-000000000002';")
+        in_review_update_ok = True
+        conn.rollback()
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+    finally:
+        run("reset role;")
+    check("T23-C3: Postgres allows UPDATE on in_review payslip", in_review_update_ok)
+
     return finish()
 
 

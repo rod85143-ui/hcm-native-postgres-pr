@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getSessionEmployee } from "@/lib/session-employee"
+import { queryOne, execute, getServiceClient } from "@/lib/db"
 
 /**
  * POST /api/attendance-approvals
@@ -10,10 +11,7 @@ import { getSessionEmployee } from "@/lib/session-employee"
  * that the row belongs to the signed-in employee.
  */
 export async function POST(request: Request) {
-  const { supabase, employeeId, error, status } = await getSessionEmployee()
-  if (!supabase) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
-  }
+  const { employeeId, error, status } = await getSessionEmployee()
   if (error) {
     return NextResponse.json({ error }, { status: status ?? 503 })
   }
@@ -70,47 +68,48 @@ export async function POST(request: Request) {
   }
 
   // Current status for that day (visible under RLS; null when no record).
-  const { data: day, error: dayError } = await supabase
-    .from("attendance_daily")
-    .select("status")
-    .eq("employee_id", employeeId)
-    .eq("work_date", work_date)
-    .maybeSingle()
-  if (dayError) {
-    return NextResponse.json(
-      { error: `Unable to load attendance record: ${dayError.message}` },
-      { status: 500 },
+  const day = await queryOne<{ status: string | null }>(
+    `SELECT status FROM public.attendance_daily
+     WHERE employee_id = $1 AND work_date = $2`,
+    [employeeId, work_date],
+  )
+
+  const client = await getServiceClient()
+  try {
+    await execute(
+      `INSERT INTO public.attendance_adjustments
+        (employee_id, work_date, current_status, requested_status,
+         requested_first_in, requested_last_out, requested_minutes_worked, reason)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        employeeId,
+        work_date,
+        day?.status ?? null,
+        requested_status,
+        typeof first_in === "string" && first_in ? first_in : null,
+        typeof last_out === "string" && last_out ? last_out : null,
+        typeof minutes === "number" && minutes >= 0 ? Math.round(minutes) : null,
+        reason.trim(),
+      ],
     )
-  }
-
-  const { error: insertError } = await supabase.from("attendance_adjustments").insert({
-    employee_id: employeeId,
-    work_date,
-    current_status: day?.status ?? null,
-    requested_status,
-    requested_first_in: typeof first_in === "string" && first_in ? first_in : null,
-    requested_last_out: typeof last_out === "string" && last_out ? last_out : null,
-    requested_minutes_worked:
-      typeof minutes === "number" && minutes >= 0 ? Math.round(minutes) : null,
-    reason: reason.trim(),
-  })
-
-  if (insertError) {
-    const status =
-      insertError.code === "23505" ? 409 :
-      insertError.code === "42501" ? 403 : 500
+  } catch (err: any) {
+    client.release()
+    const statusCode =
+      err?.code === "23505" ? 409 :
+      err?.code === "42501" ? 403 : 500
     return NextResponse.json(
       {
         error:
-          insertError.code === "23505"
+          err?.code === "23505"
             ? "You already have a pending regularisation request for that day."
-            : insertError.code === "42501"
+            : err?.code === "42501"
               ? "Request rejected by database authorization."
-              : `Unable to create regularisation request: ${insertError.message}`,
+              : `Unable to create regularisation request: ${err?.message}`,
       },
-      { status },
+      { status: statusCode },
     )
   }
+  client.release()
 
   return NextResponse.json({
     ok: true,

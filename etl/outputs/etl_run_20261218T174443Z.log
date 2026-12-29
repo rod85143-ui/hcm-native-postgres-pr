@@ -1,4 +1,0 @@
-{"ts":"2026-12-18T22:44:43Z","level":"INFO","msg":{"stage": "accrual_start", "year": 2026, "month": 12, "accrual_month": "2026-12-01", "dry_run": false, "employee_code": null}}
-{"ts":"2026-12-18T22:44:50Z","level":"INFO","msg":{"stage": "accrual_employee", "employee_code": "EMP-0011", "employee_id": "0da3cb79-cbf7-5147-b7a9-9f4c54bad6fa", "result": "skipped", "reason": "probation"}}
-{"ts":"2026-12-18T22:44:59Z","level":"INFO","msg":{"stage": "accrual_employee", "employee_code": "EMP-0029", "employee_id": "242de8dd-454f-52d0-9986-a741c1bb3206", "result": "skipped", "reason": "probation"}}
-{"ts":"2026-12-18T22:44:59Z","level":"INFO","msg":{"stage": "accrual_done", "report": "C:\\Users\\PC\\Documents\\nhs-workspace\\Company Projects\\hcm-platform-sprint1-v3\\hcm-platform\\etl\\outputs\\accrual_report_2026_12.md", "credited": 0, "skipped": 86, "failed": 0}}

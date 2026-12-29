@@ -54,7 +54,7 @@ export default function DocumentViewer({
         <p className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-800 ring-1 ring-inset ring-amber-200" role="note">
           <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
           Simulated signed URL (demo mode) — real Storage signed URL is issued when
-          Supabase env is configured.
+          native Postgres env is configured.
         </p>
       )}
 

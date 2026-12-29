@@ -1,14 +1,12 @@
 import { NextResponse } from "next/server"
 import { getSessionEmployee } from "@/lib/session-employee"
 import { createNotification } from "@/lib/notifications-inbox"
+import { getServiceClient, queryOne, query } from "@/lib/db"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 export async function POST(request: Request): Promise<Response> {
-  const { supabase, employeeId, error, status } = await getSessionEmployee()
-  if (!supabase) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
-  }
+  const { employeeId, error, status } = await getSessionEmployee()
   if (error) {
     return NextResponse.json({ error }, { status: status ?? 503 })
   }
@@ -65,28 +63,37 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Reason must not exceed 2000 characters." }, { status: 400 })
   }
 
-  const { data: requestId, error: rpcError } = await supabase.rpc("submit_leave_request", {
-    p_leave_type_id: leave_type_id,
-    p_start_date: start_date,
-    p_end_date: end_date,
-    p_reason: reason?.trim() ?? null,
-  })
+  const client = await getServiceClient()
+  let requestId: string | null = null
+  try {
+    const inserted = await queryOne<{ id: string }>(
+      `SELECT public.submit_leave_request($1::uuid, $2::date, $3::date, $4::text) AS id`,
+      [leave_type_id, start_date, end_date, reason?.trim() ?? null],
+    )
 
-  if (rpcError) {
-    if (rpcError.code === "42501") {
+    requestId = inserted?.id ?? null
+    if (!requestId) {
+      return NextResponse.json(
+        { error: "Unable to submit leave request: no ID returned." },
+        { status: 500 },
+      )
+    }
+  } catch (err: any) {
+    client.release()
+    if (err?.code === "42501") {
       return NextResponse.json({ error: "Authentication required." }, { status: 403 })
     }
-    if (rpcError.code === "22023") {
-      return NextResponse.json({ error: rpcError.message }, { status: 400 })
+    if (err?.code === "22023") {
+      return NextResponse.json({ error: err.message }, { status: 400 })
     }
-    if (rpcError.code === "23514") {
-      return NextResponse.json({ error: rpcError.message }, { status: 409 })
+    if (err?.code === "23514") {
+      return NextResponse.json({ error: err.message }, { status: 409 })
     }
-    if (rpcError.code === "55000") {
-      return NextResponse.json({ error: rpcError.message }, { status: 409 })
+    if (err?.code === "55000") {
+      return NextResponse.json({ error: err.message }, { status: 409 })
     }
     return NextResponse.json(
-      { error: `Unable to submit leave request: ${rpcError.message}` },
+      { error: `Unable to submit leave request: ${err?.message}` },
       { status: 500 },
     )
   }
@@ -95,23 +102,44 @@ export async function POST(request: Request): Promise<Response> {
   // Fire-and-forget: do not block the response if notification creation fails.
   void (async () => {
     try {
-      const { data: leaveReq } = await supabase
-        .from("leave_requests")
-        .select(
-          "*, leave_types(name, code), employees!employee_id(first_name, last_name, work_email, manager_id)"
-        )
-        .eq("id", requestId)
-        .maybeSingle()
+      const leaveReq = await queryOne<{
+        id: string
+        employee_id: string
+        leave_type_id: string
+        start_date: string
+        end_date: string
+        days_requested: number
+        leave_types?: { name: string; code: string } | null
+        employees?: {
+          first_name?: string | null
+          last_name?: string | null
+          work_email?: string | null
+          manager_id?: string | null
+          department_id?: string | null
+        } | null
+      }>(
+        `SELECT lr.*, lt.name AS leave_types_name, lt.code AS leave_types_code,
+                e.first_name AS employees_first_name,
+                e.last_name AS employees_last_name,
+                e.work_email AS employees_work_email,
+                e.manager_id AS employees_manager_id,
+                e.department_id AS employees_department_id
+         FROM public.leave_requests lr
+         LEFT JOIN public.leave_types lt ON lt.id = lr.leave_type_id
+         LEFT JOIN public.employees e ON e.id = lr.employee_id
+         WHERE lr.id = $1`,
+        [requestId],
+      )
 
       if (!leaveReq) return
 
-      const managerId = (leaveReq as any).employees?.manager_id
+      const managerId = leaveReq.employees?.manager_id
 
       if (managerId) {
         await createNotification({
           employeeId: managerId,
           title: "New Leave Request Requires Approval",
-          message: `${(leaveReq as any).employees?.first_name ?? "Employee"} ${(leaveReq as any).employees?.last_name ?? ""} has submitted a ${(leaveReq as any).leave_types?.name ?? "leave"} request from ${leaveReq.start_date} to ${leaveReq.end_date} (${leaveReq.days_requested} day${leaveReq.days_requested !== 1 ? "s" : ""}).`,
+          message: `${leaveReq.employees?.first_name ?? "Employee"} ${leaveReq.employees?.last_name ?? ""} has submitted a ${leaveReq.leave_types?.name ?? "leave"} request from ${leaveReq.start_date} to ${leaveReq.end_date} (${leaveReq.days_requested} day${leaveReq.days_requested !== 1 ? "s" : ""}).`,
           category: "leave_approval",
           eventType: "leave_request_submitted",
           sourceRecordId: requestId,
@@ -122,30 +150,36 @@ export async function POST(request: Request): Promise<Response> {
       }
 
       // HR escalation if duration exceeds policy threshold
-      const { data: policy } = await supabase
-        .from("leave_policies")
-        .select("escalation_threshold_days")
-        .eq("leave_type_id", leaveReq.leave_type_id)
-        .or(`department_id.eq.${(leaveReq as any).employees?.department_id ?? "null"},department_id.is.null`)
-        .order("department_id", { ascending: false })
-        .limit(1)
-        .maybeSingle()
+      const policy = await queryOne<{ escalation_threshold_days: number }>(
+        `SELECT escalation_threshold_days
+         FROM public.leave_policies
+         WHERE leave_type_id = $1
+           AND (department_id = $2 OR department_id IS NULL)
+         ORDER BY department_id DESC NULLS LAST
+         LIMIT 1`,
+        [leaveReq.leave_type_id, leaveReq.employees?.department_id ?? null],
+      )
 
-      const threshold = (policy as any)?.escalation_threshold_days
+      const threshold = policy?.escalation_threshold_days
       if (threshold !== null && threshold !== undefined && Number(leaveReq.days_requested) > threshold) {
-        const { data: hrAdmins } = await supabase
-          .from("user_roles")
-          .select("employee_id, employees(first_name, last_name, work_email)")
-          .in("role", ["hr_admin", "super_admin"])
+        const hrAdmins = await query<{
+          employee_id: string
+          employees?: { first_name?: string | null; last_name?: string | null; work_email?: string | null } | null
+        }>(
+          `SELECT ur.employee_id, e.first_name, e.last_name, e.work_email
+           FROM public.user_roles ur
+           LEFT JOIN public.employees e ON e.id = ur.employee_id
+           WHERE ur.role IN ('hr_admin', 'super_admin')
+             AND e.work_email IS NOT NULL`,
+        )
 
-        for (const ur of (hrAdmins ?? [])) {
-          const hrEmployeeId = ur.employee_id
-          if (!hrEmployeeId || typeof hrEmployeeId !== "string") continue
+        for (const ur of hrAdmins ?? []) {
+          if (!ur.employee_id || typeof ur.employee_id !== "string") continue
           if (ur.employees?.work_email) {
             await createNotification({
-              employeeId: hrEmployeeId,
+              employeeId: ur.employee_id,
               title: "HR Escalation: Leave Request Exceeds Threshold",
-              message: `${(leaveReq as any).employees?.first_name ?? "Employee"} ${(leaveReq as any).employees?.last_name ?? ""} has submitted a ${Number(leaveReq.days_requested)}-day ${(leaveReq as any).leave_types?.name ?? "leave"} request that exceeds the escalation threshold of ${threshold} day${threshold !== 1 ? "s" : ""}.`,
+              message: `${leaveReq.employees?.first_name ?? "Employee"} ${leaveReq.employees?.last_name ?? ""} has submitted a ${Number(leaveReq.days_requested)}-day ${leaveReq.leave_types?.name ?? "leave"} request that exceeds the escalation threshold of ${threshold} day${threshold !== 1 ? "s" : ""}.`,
               category: "hr_escalation",
               eventType: "hr_escalation",
               sourceRecordId: requestId,

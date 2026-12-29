@@ -10,7 +10,6 @@
 import type { Metadata } from "next"
 import Link from "next/link"
 import { getPendingApprovals, getVisibilityScope } from "@/lib/data"
-import { getLiveSupabaseClient } from "@/lib/supabase/server"
 import { isLocalDemoMode } from "@/lib/app-config"
 
 export const metadata: Metadata = {
@@ -19,23 +18,11 @@ export const metadata: Metadata = {
 }
 
 export default async function ApprovalDashboardPage() {
-  const supabase = await getLiveSupabaseClient()
   const scope = await getVisibilityScope()
 
-  if (!supabase && !isLocalDemoMode()) {
-    return (
-      <div className="space-y-6">
-        <h1 className="text-2xl font-semibold text-foreground">Approval Dashboard</h1>
-        <p className="text-sm text-muted">
-          Live approvals require a signed-in Supabase session.
-        </p>
-      </div>
-    )
-  }
-
   const { data: approvals, count, page, totalPages, hasMore } =
-    supabase && scope
-      ? await getPendingApprovals(supabase, scope, { page: 1, pageSize: 20 })
+    scope
+      ? await getPendingApprovals(scope, { page: 1, pageSize: 20 })
       : { data: [], count: 0, page: 1, totalPages: 0, hasMore: false }
 
   const pendingLeave = approvals.filter((a) => a.type === "leave")

@@ -3,6 +3,7 @@ import Alert from "@/components/Alert"
 import EmployeeTerminationForm from "@/components/EmployeeTerminationForm"
 import type { ManagedEmployeeOption } from "@/components/EmployeeTerminationForm"
 import { getHrAdminAccess } from "@/lib/hr-admin"
+import { query } from "@/lib/db"
 
 export const metadata: Metadata = {
   title: "Terminate employee · Premium BPO HCM",
@@ -10,7 +11,7 @@ export const metadata: Metadata = {
 
 export default async function TerminateEmployeePage() {
   const access = await getHrAdminAccess()
-  if (!access.supabase) {
+  if (access.error) {
     return (
       <div className="space-y-5">
         <PageHeading />
@@ -19,14 +20,13 @@ export default async function TerminateEmployeePage() {
     )
   }
 
-  const { data, error } = await access.supabase
-    .from("employees")
-    .select("id, employee_code, first_name, last_name, title, employment_status, hire_date, manager_id")
-    .neq("employment_status", "terminated")
-    .order("first_name")
-  if (error) throw new Error(`Employees: ${error.message}`)
+  const employees = await query<ManagedEmployeeOption>(
+    `SELECT id, employee_code, first_name, last_name, title, employment_status, hire_date, manager_id
+     FROM public.employees
+     WHERE employment_status <> 'terminated'
+     ORDER BY first_name`,
+  )
 
-  const employees: ManagedEmployeeOption[] = data ?? []
   const karachiDate = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Karachi",
     year: "numeric",
@@ -42,7 +42,7 @@ export default async function TerminateEmployeePage() {
     <div className="space-y-5">
       <PageHeading />
       <EmployeeTerminationForm
-        employees={employees}
+        employees={employees ?? []}
         today={today}
       />
     </div>

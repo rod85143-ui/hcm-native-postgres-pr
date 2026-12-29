@@ -30,24 +30,35 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files (never commit secrets)
 .env*
+.env.local
+.env.production
+.env.staging
 
-# vercel
-.vercel
+# credentials and secrets
+credentials*
+*.credentials
+secrets*
+*.pem
+*.key
 
-# typescript
-*.tsbuildinfo
-next-env.d.ts
+# spreadsheets and data exports
+*.csv
+*.xlsx
+*.xls
+*.ods
 
-# temporary build artifacts
-.tmp_*.ts
-
-# ETL output artifacts
-etl/outputs/exception_log.csv
+# ETL output artifacts (generated at runtime)
+etl/outputs/
 
 # Python
 __pycache__/
 *.py[cod]
 *.egg-info/
 .eggs/
+
+# logs
+*.log
+pgtest.log
+.pgtest/

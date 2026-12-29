@@ -14,7 +14,7 @@ export default async function DirectoryPage() {
   // Task 7: the full employee directory is an HR-only surface.
   if (!isLocalDemoMode()) {
     const access = await getHrAdminAccess()
-    if (!access.supabase) {
+    if (access.error) {
       return (
         <div className="space-y-5">
           <PageHeading />

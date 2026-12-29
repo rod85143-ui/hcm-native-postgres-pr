@@ -1,2 +1,0 @@
-{"ts":"2026-12-18T22:39:57Z","level":"INFO","msg":{"stage": "accrual_start", "year": 2026, "month": 12, "accrual_month": "2026-12-01", "dry_run": false, "employee_code": null}}
-{"ts":"2026-12-18T22:39:59Z","level":"ERROR","msg":{"stage": "accrual", "error": "invalid input value for enum employment_status: \"resigned\"\nLINE 5:     where e.employment_status not in ('resigned', 'terminate...\n                                              ^\n"}}

@@ -4,7 +4,6 @@ import { useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ArrowLeft, Building2, CircleAlert, Loader2, LogIn } from "lucide-react"
-import { createClient, isSupabaseConfigured } from "@/lib/supabase/client"
 import { safeInternalPath } from "@/lib/auth-redirect"
 
 export default function LoginForm({
@@ -17,31 +16,32 @@ export default function LoginForm({
   const [loading, setLoading] = useState(false)
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
-  const ssoReady = isSupabaseConfigured()
+  const ssoReady = Boolean(
+    process.env.NEXT_PUBLIC_ENTRA_CLIENT_ID &&
+      process.env.NEXT_PUBLIC_ENTRA_TENANT_ID,
+  )
 
   const handleSignIn = async () => {
     const nextPath = safeInternalPath(
       new URLSearchParams(window.location.search).get("next"),
     )
-    const supabase = createClient()
-    if (!supabase) {
-      setError("Supabase is not configured on this client.")
-      return
-    }
     setLoading(true)
     setError(null)
-    const { error: oauthError } = await supabase.auth.signInWithOAuth({
-      provider: "azure",
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-        scopes: "email",
-      },
-    })
-    if (oauthError) {
-      setError(oauthError.message)
-      setLoading(false)
-    }
-    // On success the browser is redirected to Microsoft Entra ID.
+
+    const tenantId = process.env.NEXT_PUBLIC_ENTRA_TENANT_ID
+    const clientId = process.env.NEXT_PUBLIC_ENTRA_CLIENT_ID
+    const redirectUri = `${window.location.origin}/auth/callback`
+    const scope = "openid email profile"
+    const state = encodeURIComponent(JSON.stringify({ next: nextPath }))
+
+    const authUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/authorize` +
+      `?client_id=${encodeURIComponent(clientId ?? "")}` +
+      `&response_type=code` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&scope=${encodeURIComponent(scope)}` +
+      `&state=${encodeURIComponent(state)}`
+
+    window.location.href = authUrl
   }
 
   /** Demo account sign-in (email + password) for the staging review. */
@@ -50,24 +50,27 @@ export default function LoginForm({
     const nextPath = safeInternalPath(
       new URLSearchParams(window.location.search).get("next"),
     )
-    const supabase = createClient()
-    if (!supabase) {
-      setError("Supabase is not configured on this client.")
-      return
-    }
     setLoading(true)
     setError(null)
-    const { error: pwError } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    })
-    if (pwError) {
-      setError(pwError.message)
+
+    try {
+      const res = await fetch("/api/auth/demo-signin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), password, next: nextPath }),
+      })
+      if (!res.ok) {
+        const err = await res.json()
+        setError(err.error || "Demo sign-in failed.")
+        setLoading(false)
+        return
+      }
+      router.replace(nextPath)
+      router.refresh()
+    } catch {
+      setError("Demo sign-in failed: unable to reach the server.")
       setLoading(false)
-      return
     }
-    router.replace(nextPath)
-    router.refresh()
   }
 
   return (
@@ -116,8 +119,8 @@ export default function LoginForm({
             </button>
             <p className="mt-4 flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-800 ring-1 ring-inset ring-amber-200" role="note">
               <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-              Supabase is not configured. Sign-in is unavailable until the
-              deployment has valid Supabase settings.
+              Entra ID is not configured. Sign-in is unavailable until the
+              deployment has valid Entra ID settings.
             </p>
           </>
         )}

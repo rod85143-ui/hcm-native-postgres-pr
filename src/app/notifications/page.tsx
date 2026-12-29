@@ -1,5 +1,5 @@
 import type { Metadata } from "next"
-import { getServerUser } from "@/lib/supabase/server"
+import { getServerUser } from "@/lib/db"
 import { getNotificationsForEmployee, getUnreadNotificationCount } from "@/lib/notifications-inbox"
 import { isLocalDemoMode } from "@/lib/app-config"
 import Alert from "@/components/Alert"
@@ -46,7 +46,7 @@ export default async function NotificationsPage() {
         <Alert tone="emerald" title="Demo mode">
           <p>
             Notifications are simulated in demo mode. Sign in with live
-            Supabase credentials to see real messages.
+            native credentials to see real messages.
           </p>
         </Alert>
       </div>

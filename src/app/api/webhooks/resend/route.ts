@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server"
-import { getServiceSupabaseClient } from "@/lib/supabase/server"
+import { getServiceClient, queryOne, execute } from "@/lib/db"
 
 /**
  * POST /api/webhooks/resend
@@ -105,70 +105,76 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Missing required fields: type, data" }, { status: 400 })
   }
 
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase service client unavailable." }, { status: 503 })
-  }
+  const client = await getServiceClient()
+  try {
+    const resendMessageId = (data as any)?.id
 
-  const resendMessageId = (data as any)?.id
+    if (!resendMessageId) {
+      return NextResponse.json({ error: "Missing message ID." }, { status: 400 })
+    }
 
-  if (!resendMessageId) {
-    return NextResponse.json({ error: "Missing message ID." }, { status: 400 })
-  }
-
-  // Find the delivery record by resend_message_id
-  const { data: delivery, error: deliveryError } = await (supabase as any)
-    .from("notification_delivery")
-    .select("notification_log_id, template_type, recipient_email, status")
-    .eq("resend_message_id", resendMessageId)
-    .maybeSingle()
-
-  if (deliveryError || !delivery) {
-    return NextResponse.json({ error: "Message not found." }, { status: 404 })
-  }
-
-  // Map Resend event types to our status values
-  const statusMap: Record<string, string> = {
-    "email.delivered": "delivered",
-    "email.bounced": "bounced",
-    "email.delayed": "delayed",
-    "email.complained": "complained",
-    "email.rejected": "rejected",
-    "email.sent": "sent",
-  }
-
-  const newStatus = statusMap[type] || type
-
-  // Conditional update: only proceed if the current delivery status is
-  // not terminal, OR the new status equals the current status (idempotent
-  // re-delivery of the same event). This prevents concurrent duplicate
-  // webhooks and out-of-order events from corrupting delivery state.
-  const { data: updated, error: updateError } = await (supabase as any)
-    .from("notification_delivery")
-    .update({
-      status: newStatus,
-      ...(newStatus === "delivered"
-        ? { delivered_at: created_at || new Date().toISOString() }
-        : {}),
-      ...(type === "email.bounced" || type === "email.rejected"
-        ? { error_message: (data as any)?.reason || undefined }
-        : {}),
-    })
-    .eq("resend_message_id", resendMessageId)
-    .or(
-      `status.eq.${newStatus},status.in.(sent,delayed)`
+    // Find the delivery record by resend_message_id
+    const delivery = await queryOne<{
+      notification_log_id: string
+      template_type: string
+      recipient_email: string
+      status: string
+    }>(
+      `SELECT notification_log_id, template_type, recipient_email, status
+       FROM public.notification_delivery
+       WHERE resend_message_id = $1`,
+      [resendMessageId],
     )
-    .select("id")
-    .maybeSingle()
 
-  if (updateError || !updated) {
-    return NextResponse.json(
-      {
-        error: "Delivery status could not be updated (message not found or terminal state guard).",
-      },
-      { status: 400 }
+    if (!delivery) {
+      return NextResponse.json({ error: "Message not found." }, { status: 404 })
+    }
+
+    // Map Resend event types to our status values
+    const statusMap: Record<string, string> = {
+      "email.delivered": "delivered",
+      "email.bounced": "bounced",
+      "email.delayed": "delayed",
+      "email.complained": "complained",
+      "email.rejected": "rejected",
+      "email.sent": "sent",
+    }
+
+    const newStatus = statusMap[type] || type
+
+    // Conditional update: only proceed if the current delivery status is
+    // not terminal, OR the new status equals the current status (idempotent
+    // re-delivery of the same event).
+    const updated = await queryOne<{ id: string }>(
+      `UPDATE public.notification_delivery
+       SET status = $1,
+           ${newStatus === "delivered" ? `delivered_at = $2,` : ""}
+           ${type === "email.bounced" || type === "email.rejected" ? `error_message = $3,` : ""}
+           updated_at = $2
+       WHERE resend_message_id = $4
+         AND (status = $1 OR status IN ('sent', 'delayed'))
+       RETURNING id`,
+      [
+        newStatus,
+        new Date().toISOString(),
+        type === "email.bounced" || type === "email.rejected"
+          ? (data as any)?.reason || undefined
+          : null,
+        resendMessageId,
+      ],
     )
-  }
 
-  return NextResponse.json({ ok: true, message: "Delivery status updated." }, { status: 200 })
+    if (!updated) {
+      return NextResponse.json(
+        {
+          error: "Delivery status could not be updated (message not found or terminal state guard).",
+        },
+        { status: 400 }
+      )
+    }
+
+    return NextResponse.json({ ok: true, message: "Delivery status updated." }, { status: 200 })
+  } finally {
+    client.release()
+  }
 }

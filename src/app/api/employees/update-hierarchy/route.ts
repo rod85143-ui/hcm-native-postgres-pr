@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getHrAdminAccess } from "@/lib/hr-admin"
+import { getServiceClient, queryOne, query, execute } from "@/lib/db"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -13,7 +14,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
  */
 export async function POST(request: Request) {
   const access = await getHrAdminAccess()
-  if (!access.supabase) {
+  if (access.error) {
     return NextResponse.json({ error: access.error }, { status: access.status ?? 503 })
   }
 
@@ -54,105 +55,108 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Enter a job title (up to 120 characters)." }, { status: 400 })
   }
 
-  const { data: employee, error: employeeError } = await access.supabase
-    .from("employees")
-    .select("id, manager_id, title, employment_status")
-    .eq("id", employeeId)
-    .maybeSingle()
-  if (employeeError) {
-    return NextResponse.json(
-      { error: `Unable to load the employee: ${employeeError.message}` },
-      { status: 500 },
+  const client = await getServiceClient()
+  try {
+    const employee = await queryOne<{
+      id: string
+      manager_id: string | null
+      title: string
+      employment_status: string
+    }>(
+      `SELECT id, manager_id, title, employment_status
+       FROM public.employees
+       WHERE id = $1`,
+      [employeeId],
     )
-  }
-  if (!employee) {
-    return NextResponse.json({ error: "Employee not found." }, { status: 404 })
-  }
-  if (employee.employment_status === "terminated") {
-    return NextResponse.json(
-      { error: "A terminated employee's hierarchy position cannot be changed." },
-      { status: 422 },
-    )
-  }
-
-  if (hasManager && managerId) {
-    if (managerId === employeeId) {
+    if (!employee) {
+      return NextResponse.json({ error: "Employee not found." }, { status: 404 })
+    }
+    if (employee.employment_status === "terminated") {
       return NextResponse.json(
-        { error: "An employee cannot report to themselves." },
+        { error: "A terminated employee's hierarchy position cannot be changed." },
         { status: 422 },
       )
     }
-    const [managerRow, orgRows] = await Promise.all([
-      access.supabase
-        .from("employees")
-        .select("id")
-        .eq("id", managerId)
-        .in("employment_status", ["active", "probation"])
-        .maybeSingle(),
-      access.supabase.from("employees").select("id, manager_id"),
-    ])
-    if (managerRow.error || orgRows.error) {
+
+    if (hasManager && managerId) {
+      if (managerId === employeeId) {
+        return NextResponse.json(
+          { error: "An employee cannot report to themselves." },
+          { status: 422 },
+        )
+      }
+      const [managerRow, orgRows] = await Promise.all([
+        queryOne<{ id: string }>(
+          `SELECT id FROM public.employees
+           WHERE id = $1 AND employment_status IN ('active', 'probation')`,
+          [managerId],
+        ),
+        query<{ id: string; manager_id: string | null }>(
+          `SELECT id, manager_id FROM public.employees`,
+        ),
+      ])
+      if (!managerRow) {
+        return NextResponse.json(
+          { error: "Choose an active manager." },
+          { status: 422 },
+        )
+      }
+      // Cycle check: the new manager must not sit in the employee's subtree.
+      const children = new Map<string, string[]>()
+      for (const row of orgRows ?? []) {
+        if (row.manager_id) {
+          const list = children.get(row.manager_id) ?? []
+          list.push(row.id)
+          children.set(row.manager_id, list)
+        }
+      }
+      const subtree = new Set<string>([employeeId])
+      const stack = [employeeId]
+      while (stack.length > 0) {
+        const current = stack.pop() as string
+        for (const child of children.get(current) ?? []) {
+          if (!subtree.has(child)) {
+            subtree.add(child)
+            stack.push(child)
+          }
+        }
+      }
+      if (subtree.has(managerId)) {
+        return NextResponse.json(
+          { error: "That would create a circular reporting chain." },
+          { status: 422 },
+        )
+      }
+    }
+
+    const patch: { manager_id?: string | null; title?: string } = {}
+    if (hasManager) patch.manager_id = managerId ?? null
+    if (hasTitle && title) patch.title = title
+
+    const updated = await queryOne<{ id: string; title: string; manager_id: string | null }>(
+      `UPDATE public.employees
+       SET manager_id = COALESCE($1, manager_id),
+           title = COALESCE($2, title)
+       WHERE id = $3
+       RETURNING id, title, manager_id`,
+      [patch.manager_id !== undefined ? patch.manager_id : null,
+       patch.title !== undefined ? patch.title : null,
+       employeeId],
+    )
+
+    if (!updated) {
       return NextResponse.json(
-        { error: "Unable to validate the new manager." },
+        { error: "Hierarchy update failed." },
         { status: 500 },
       )
     }
-    if (!managerRow.data) {
-      return NextResponse.json(
-        { error: "Choose an active manager." },
-        { status: 422 },
-      )
-    }
-    // Cycle check: the new manager must not sit in the employee's subtree.
-    const children = new Map<string, string[]>()
-    for (const row of orgRows.data ?? []) {
-      if (row.manager_id) {
-        const list = children.get(row.manager_id) ?? []
-        list.push(row.id)
-        children.set(row.manager_id, list)
-      }
-    }
-    const subtree = new Set<string>([employeeId])
-    const stack = [employeeId]
-    while (stack.length > 0) {
-      const current = stack.pop() as string
-      for (const child of children.get(current) ?? []) {
-        if (!subtree.has(child)) {
-          subtree.add(child)
-          stack.push(child)
-        }
-      }
-    }
-    if (subtree.has(managerId)) {
-      return NextResponse.json(
-        { error: "That would create a circular reporting chain." },
-        { status: 422 },
-      )
-    }
+
+    return NextResponse.json({
+      ok: true,
+      employee: updated,
+      message: "Hierarchy updated. The change is recorded in the audit log.",
+    })
+  } finally {
+    client.release()
   }
-
-  const patch: { manager_id?: string | null; title?: string } = {}
-  if (hasManager) patch.manager_id = managerId ?? null
-  if (hasTitle && title) patch.title = title
-
-  const { data, error } = await access.supabase
-    .from("employees")
-    .update(patch)
-    .eq("id", employeeId)
-    .select("id, title, manager_id")
-    .single()
-
-  if (error) {
-    const status = error.code === "42501" ? 403 : error.code === "23503" ? 422 : 500
-    return NextResponse.json(
-      { error: `Hierarchy update failed: ${error.message}` },
-      { status },
-    )
-  }
-
-  return NextResponse.json({
-    ok: true,
-    employee: data,
-    message: "Hierarchy updated. The change is recorded in the audit log.",
-  })
 }

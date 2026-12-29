@@ -49,16 +49,13 @@ const ALLOWED_EVENT_TYPES = [
 const ALLOWED_SCOPES = ["all", "managers", "employees", "custom"]
 
 export async function POST(request: Request): Promise<Response> {
-  const { supabase, employeeId, role, error, status } =
+  const { employeeId, role, error, status } =
     await getSessionEmployee()
-  if (!supabase) {
+  if (error) {
     return NextResponse.json(
-      { error: error ?? "Supabase unavailable." },
+      { error: error ?? "Employee mapping required." },
       { status: status ?? 503 },
     )
-  }
-  if (error) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
   }
   if (!employeeId) {
     return NextResponse.json(
@@ -184,17 +181,11 @@ export async function POST(request: Request): Promise<Response> {
       roleFilter = ["employee", "manager", "hr_admin", "super_admin"]
     }
 
-    const { data: userRoles, error: queryError } = await (supabase as any)
-      .from("user_roles")
-      .select("employee_id")
-      .in("role", roleFilter)
-
-    if (queryError) {
-      return NextResponse.json(
-        { error: "Unable to resolve recipient list." },
-        { status: 500 },
-      )
-    }
+    const { query } = await import("@/lib/db")
+    const userRoles = await query<{ employee_id: string }>(
+      `SELECT employee_id FROM public.user_roles WHERE role = ANY($1)`,
+      [roleFilter],
+    )
 
     recipientEmployeeIds = (userRoles ?? []).map(
       (ur: any) => ur.employee_id,

@@ -17,10 +17,10 @@ import {
   demoLeaveRequests,
   demoLeaveTypes,
   demoLocations,
-  demoNotifications,
 } from "@/lib/demo-data"
 import { query, queryOne, execute, getClient, setSessionContext } from "@/lib/db"
-import { getServerUser } from "@/lib/supabase/server"
+import { getServerUser } from "@/lib/db"
+import { getSessionEmployee } from "@/lib/session-employee"
 import { isLocalDemoMode } from "@/lib/app-config"
 import type {
   AttendanceDaily,
@@ -34,8 +34,6 @@ import type {
   LeaveRequest,
   LeaveType,
   Location,
-  Notification,
-  UserRole,
 } from "@/types/database.types"
 
 export type DirectoryProfile = Omit<
@@ -354,7 +352,7 @@ export async function getEmployeeDetail(
 
   const client = await getClient()
   try {
-    await setSessionContext(client, undefined, undefined)
+    await setSessionContext(client, null, null)
 
     const empRow = await queryOne<Employee>(
       `SELECT * FROM public.employees WHERE id = $1`,
@@ -389,12 +387,12 @@ export async function getEmployeeDetail(
     const managerCanView =
       scope.fullAccess || (manager ? scope.allowedIds.has(manager.id) : false)
 
-    const lt = new Map((types ?? []).map((t) => [t.id, t]))
+    const lt = new Map(((types?.rows ?? []) as LeaveType[]).map((t) => [t.id, t]))
 
     return {
       employee: empRow,
-      department: depts?.find((d) => d.id === empRow.department_id) ?? null,
-      location: locs?.find((l) => l.id === empRow.location_id) ?? null,
+      department: depts.find((d) => d.id === empRow.department_id) ?? null,
+      location: locs.find((l) => l.id === empRow.location_id) ?? null,
       manager: manager
         ? {
             id: manager.id,
@@ -405,16 +403,16 @@ export async function getEmployeeDetail(
         : null,
       managerCanView,
       reports,
-      leaveBalances: (balances ?? []).map((b) => ({
+      leaveBalances: (balances?.rows ?? []).map((b) => ({
         ...b,
         leave_type_name: lt.get(b.leave_type_id)?.name ?? "Unknown",
-      })),
-      leaveRequests: (requests ?? []).map((r) => ({
+      })) as any,
+      leaveRequests: (requests?.rows ?? []).map((r) => ({
         ...r,
         leave_type_name: lt.get(r.leave_type_id)?.name ?? "Unknown",
-      })),
-      documents: documents ?? [],
-      holidays: holidays ?? [],
+      })) as any,
+      documents: (documents?.rows ?? []) as EmployeeDocument[],
+      holidays: (holidays?.rows ?? []) as Holiday[],
     }
   } finally {
     client.release()
@@ -831,7 +829,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       statusMix: [...statusCounts.entries()]
         .filter(([s]) => statusColors[s])
         .sort((a, b) => b[1] - a[1])
-        .map(([label, value, color]) => ({ label, value, color })),
+        .map(([label, value]) => ({ label, value, color: statusColors[label] ?? "#6b7280" })),
       pendingLeave,
       pendingAttendance,
       upcomingHolidays: [...demoHolidays]
@@ -945,7 +943,7 @@ export async function getDashboardData(): Promise<DashboardData> {
     statusMix: [...statusCounts.entries()]
       .filter(([s]) => statusColors[s])
       .sort((a, b) => b[1] - a[1])
-      .map(([label, value, color]) => ({ label, value, color })),
+      .map(([label, value]) => ({ label, value, color: statusColors[label] ?? "#6b7280" })),
     pendingLeave,
     pendingAttendance,
     upcomingHolidays: (holidays ?? [])
@@ -1070,7 +1068,7 @@ export async function getTeamCalendar(
         employee_name: profile.full_name,
         attendance_status: attMap.get(`${empId}|${d}`) ?? null,
         leave_status: leaveMap.get(`${empId}|${d}`) ?? null,
-        is_holiday,
+        is_holiday: isHoliday,
         holiday_name: holidayName,
       })
     }

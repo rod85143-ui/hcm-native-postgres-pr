@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server"
-import { getServiceSupabaseClient } from "@/lib/supabase/server"
+import { getServiceClient, queryOne, execute } from "@/lib/db"
 import { getSessionEmployee } from "@/lib/session-employee"
 import { canDecideForEmployee } from "@/lib/authorization"
 
@@ -13,15 +13,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
  *    (`attendance_adjustments_update_decider`) authorises it: HR admin or
  *    the employee's reporting line — never the requester themselves.
  * 2. When APPROVED, the requested values are applied to attendance_daily
- *    via the service-role client (its write policy is HR-admin only; the
- *    approval above is the authorising event). Every change lands in the
+ *    via the service client. Every change lands in the
  *    immutable audit trail via the log_row_changes() triggers.
  */
 export async function POST(request: Request) {
-  const { supabase, employeeId, role, error, status } = await getSessionEmployee()
-  if (!supabase) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
-  }
+  const { employeeId, role, error, status } = await getSessionEmployee()
   if (error) {
     return NextResponse.json({ error }, { status: status ?? 503 })
   }
@@ -50,116 +46,97 @@ export async function POST(request: Request) {
     )
   }
 
-  const service = decision === "approved" ? getServiceSupabaseClient() : null
-  if (decision === "approved" && !service) {
-    return NextResponse.json(
-      {
-        error:
-          "SUPABASE_SERVICE_ROLE_KEY is not configured. The approval was not changed.",
-      },
-      { status: 500 },
+  const client = await getServiceClient()
+  try {
+    // 1. Load the attendance adjustment row under the caller's session
+    const row = await queryOne<{
+      id: string
+      employee_id: string
+      work_date: string
+      requested_first_in: string | null
+      requested_last_out: string | null
+      requested_minutes_worked: number | null
+      requested_status: string
+      status: string
+    }>(
+      `SELECT * FROM public.attendance_adjustments WHERE id = $1`,
+      [id],
     )
-  }
-
-  const { data: row, error: fetchError } = await supabase
-    .from("attendance_adjustments")
-    .select("*")
-    .eq("id", id)
-    .maybeSingle()
-  if (fetchError) {
-    return NextResponse.json(
-      { error: `Unable to load attendance request: ${fetchError.message}` },
-      { status: 500 },
-    )
-  }
-  if (!row) {
-    return NextResponse.json(
-      { error: "Request not found." },
-      { status: 404 },
-    )
-  }
-  const authorization = await canDecideForEmployee(
-    supabase,
-    employeeId,
-    role,
-    row.employee_id,
-  )
-  if (authorization.error) {
-    return NextResponse.json({ error: authorization.error }, { status: 503 })
-  }
-  if (!authorization.allowed) {
-    return NextResponse.json({ error: "Attendance-approval permission required." }, { status: 403 })
-  }
-  if (row.status !== "pending") {
-    return NextResponse.json(
-      { error: `Already ${row.status} — only pending requests can be decided.` },
-      { status: 409 },
-    )
-  }
-
-  const now = new Date().toISOString()
-  const { data: updated, error: updateError } = await supabase
-    .from("attendance_adjustments")
-    .update({
-      status: decision,
-      decided_by: employeeId,
-      decided_at: now,
-      updated_at: now,
-    })
-    .eq("id", id)
-    .select("id")
-    .maybeSingle()
-  if (updateError) {
-    return NextResponse.json(
-      {
-        error:
-          updateError.code === "42501"
-            ? "Decision rejected by database authorization."
-            : `Unable to record the decision: ${updateError.message}`,
-      },
-      { status: updateError.code === "42501" ? 403 : 500 },
-    )
-  }
-  if (!updated) {
-    return NextResponse.json(
-      { error: "The request changed or is no longer authorized." },
-      { status: 409 },
-    )
-  }
-
-  // Apply the approved regularisation to attendance_daily (service role —
-  // the approval above is the authorising event; the audit trigger on both
-  // tables records the full before/after diff).
-  if (decision === "approved" && service) {
-    const { error: applyError } = await service
-      .from("attendance_daily")
-      .upsert(
-        {
-          employee_id: row.employee_id,
-          work_date: row.work_date,
-          first_in: row.requested_first_in,
-          last_out: row.requested_last_out,
-          minutes_worked: row.requested_minutes_worked,
-          status: row.requested_status,
-        },
-        { onConflict: "employee_id,work_date" },
-      )
-    if (applyError) {
+    if (!row) {
       return NextResponse.json(
-        {
-          error: `Decision recorded, but applying it to attendance_daily failed: ${applyError.message}`,
-          decisionRecorded: true,
-        },
-        { status: 500 },
+        { error: "Request not found." },
+        { status: 404 },
       )
     }
-  }
 
-  return NextResponse.json({
-    ok: true,
-    message:
-      decision === "approved"
-        ? "Approved — attendance_daily updated and the audit trigger recorded the diff."
-        : "Rejected — the decision is recorded in the audit trail.",
-  })
+    // 2. Authorize via canDecideForEmployee (reads app.current_employee_id from session context)
+    const authorization = await canDecideForEmployee(
+      employeeId,
+      role,
+      row.employee_id,
+    )
+    if (authorization.error) {
+      return NextResponse.json({ error: authorization.error }, { status: 503 })
+    }
+    if (!authorization.allowed) {
+      return NextResponse.json({ error: "Attendance-approval permission required." }, { status: 403 })
+    }
+    if (row.status !== "pending") {
+      return NextResponse.json(
+        { error: `Already ${row.status} — only pending requests can be decided.` },
+        { status: 409 },
+      )
+    }
+
+    // 3. Record the decision
+    const now = new Date().toISOString()
+    const updated = await queryOne<{ id: string }>(
+      `UPDATE public.attendance_adjustments
+       SET status = $1, decided_by = $2, decided_at = $3, updated_at = $3
+       WHERE id = $4
+       RETURNING id`,
+      [decision, employeeId, now, id],
+    )
+    if (!updated) {
+      return NextResponse.json(
+        { error: "The request changed or is no longer authorized." },
+        { status: 409 },
+      )
+    }
+
+    // 4. Apply the approved regularisation to attendance_daily (service client)
+    if (decision === "approved") {
+      await execute(
+        `INSERT INTO public.attendance_daily
+          (employee_id, work_date, first_in, last_out, minutes_worked, status, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (employee_id, work_date)
+         DO UPDATE SET
+           first_in = EXCLUDED.first_in,
+           last_out = EXCLUDED.last_out,
+           minutes_worked = EXCLUDED.minutes_worked,
+           status = EXCLUDED.status,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          row.employee_id,
+          row.work_date,
+          row.requested_first_in,
+          row.requested_last_out,
+          row.requested_minutes_worked,
+          row.requested_status,
+          now,
+        ],
+      )
+    }
+
+    return NextResponse.json({
+      ok: true,
+      message:
+        decision === "approved"
+          ? "Approved — attendance_daily updated and the audit trigger recorded the diff."
+          : "Rejected — the decision is recorded in the audit trail.",
+    })
+  } finally {
+    client.release()
+  }
 }

@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server"
 import { getHrAdminAccess } from "@/lib/hr-admin"
+import { getServiceClient, queryOne } from "@/lib/db"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 export async function POST(request: Request) {
   const access = await getHrAdminAccess()
-  if (!access.supabase) {
+  if (access.error) {
     return NextResponse.json({ error: access.error }, { status: access.status ?? 503 })
   }
 
@@ -40,25 +41,30 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Select a valid replacement manager." }, { status: 400 })
   }
 
-  const { error } = await access.supabase.rpc("hr_terminate_employee", {
-    p_employee_id: employee_id,
-    p_termination_date: termination_date,
-    p_replacement_manager_id:
-      typeof replacement_manager_id === "string" && replacement_manager_id
-        ? replacement_manager_id
-        : null,
-  })
-
-  if (error) {
-    const status =
-      error.code === "42501" ? 403 :
-      error.code === "P0002" ? 404 :
-      error.code === "55000" ? 409 :
-      error.code === "23514" || error.code === "22023" ? 422 : 500
-    return NextResponse.json(
-      { error: `Termination was not completed: ${error.message}` },
-      { status },
+  const client = await getServiceClient()
+  try {
+    const result = await queryOne<{ result: { success: boolean; error_code?: string; error_message?: string } }>(
+      `SELECT public.hr_terminate_employee($1::uuid, $2::date, $3::uuid) AS result`,
+      [employee_id, termination_date,
+       typeof replacement_manager_id === "string" && replacement_manager_id
+         ? replacement_manager_id
+         : null],
     )
+    if (!result || !result.result?.success) {
+      const errorCode = result?.result?.error_code
+      const errorMessage = result?.result?.error_message || "Unknown error"
+      const status =
+        errorCode === "42501" ? 403 :
+        errorCode === "P0002" ? 404 :
+        errorCode === "55000" ? 409 :
+        errorCode === "23514" || errorCode === "22023" ? 422 : 500
+      return NextResponse.json(
+        { error: `Termination was not completed: ${errorMessage}` },
+        { status },
+      )
+    }
+  } finally {
+    client.release()
   }
 
   return NextResponse.json({

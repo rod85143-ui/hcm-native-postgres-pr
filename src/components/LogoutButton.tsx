@@ -3,22 +3,24 @@
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { LogOut } from "lucide-react"
-import { createClient } from "@/lib/supabase/client"
 
 export default function LogoutButton() {
   const router = useRouter()
   const [error, setError] = useState<string | null>(null)
 
   const handleSignOut = async () => {
-    const supabase = createClient()
-    if (!supabase) {
-      setError("Supabase is not configured; sign-out could not be completed.")
-      return
-    }
-
-    const { error: signOutError } = await supabase.auth.signOut()
-    if (signOutError) {
-      setError(`Sign-out failed: ${signOutError.message}`)
+    // Native Postgres mode: sign-out is handled by clearing the session cookie
+    // via the /api/auth/signout endpoint. The browser client does not have
+    // direct database access.
+    try {
+      const res = await fetch("/api/auth/signout", { method: "POST" })
+      if (!res.ok) {
+        const err = await res.json()
+        setError(err.error || "Sign-out failed.")
+        return
+      }
+    } catch {
+      setError("Sign-out failed: unable to reach the server.")
       return
     }
 

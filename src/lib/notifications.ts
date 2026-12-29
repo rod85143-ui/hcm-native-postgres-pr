@@ -6,14 +6,14 @@
  * with an outbox pattern for idempotency and exponential backoff retries.
  *
  * Security rules:
- * - RESENT_API_KEY is read only from server-side code (process.env)
+ * - RESEND_API_KEY is read only from server-side code (process.env)
  * - Never exposed to the browser via NEXT_PUBLIC_ variables
- * - All privileged operations use the service-role Supabase client
+ * - All privileged operations use the native PostgreSQL service client
  * - Email content never includes sensitive employee data (national IDs,
  *   salary, IBANs, private documents, authentication tokens)
  */
 
-import { getServiceSupabaseClient } from "@/lib/supabase/server"
+import { getServiceClient, queryOne, query, execute } from "@/lib/db"
 import { createNotification } from "@/lib/notifications-inbox"
 import {
   renderLeaveRequestSubmitted,
@@ -100,32 +100,28 @@ async function recordNotificationEvent(params: {
   recipientRole: string
   templateType: string
 }): Promise<string | null> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) {
-    throw new Error("Supabase service client is not configured")
+  const client = await getServiceClient()
+  try {
+    const row = await queryOne<{ id: string }>(
+      `INSERT INTO public.notification_log
+        (event_type, source_event_id, source_event_table,
+         recipient_email, recipient_role, template_type, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+       ON CONFLICT (event_type, source_event_id) DO NOTHING
+       RETURNING id`,
+      [
+        params.eventType,
+        params.sourceEventId,
+        params.sourceEventTable,
+        params.recipientEmail,
+        params.recipientRole,
+        params.templateType,
+      ],
+    )
+    return row?.id ?? null
+  } finally {
+    client.release()
   }
-
-  const { data, error } = await (supabase as any)
-    .from("notification_log")
-    .insert({
-      event_type: params.eventType,
-      source_event_id: params.sourceEventId,
-      source_event_table: params.sourceEventTable,
-      recipient_email: params.recipientEmail,
-      recipient_role: params.recipientRole,
-      template_type: params.templateType,
-      status: "pending",
-    })
-    .select("id")
-    .maybeSingle()
-
-  if (error) {
-    // Unique constraint violation (23505) means duplicate - not an error
-    if (error.code === "23505") return null
-    throw error
-  }
-
-  return data?.[0]?.id ?? null
 }
 
 /**
@@ -140,30 +136,56 @@ async function updateNotificationStatus(params: {
   nextRetryAt?: string | null
   clearClaim?: boolean
 }): Promise<void> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) return
+  const client = await getServiceClient()
+  try {
+    const updates: string[] = []
+    const values: unknown[] = []
+    let paramIdx = 1
 
-  const updates: Record<string, unknown> = {
-    status: params.status,
-    updated_at: new Date().toISOString(),
+    updates.push(`status = $${paramIdx++}`)
+    values.push(params.status)
+
+    updates.push(`updated_at = $${paramIdx++}`)
+    values.push(new Date().toISOString())
+
+    if (params.status === "sent") {
+      updates.push(`sent_at = $${paramIdx++}`)
+      values.push(new Date().toISOString())
+    }
+    if (params.errorMessage) {
+      updates.push(`error_message = $${paramIdx++}`)
+      values.push(params.errorMessage)
+    }
+    if (params.errorCode) {
+      updates.push(`error_code = $${paramIdx++}`)
+      values.push(params.errorCode)
+    }
+    if (params.retryCount !== undefined) {
+      updates.push(`retry_count = $${paramIdx++}`)
+      values.push(params.retryCount)
+    }
+    if (params.nextRetryAt !== undefined) {
+      updates.push(`next_retry_at = $${paramIdx++}`)
+      values.push(params.nextRetryAt)
+    }
+    if (params.status === "dead_letter") {
+      updates.push(`next_retry_at = $${paramIdx++}`)
+      values.push(null)
+    }
+    if (params.clearClaim) {
+      updates.push(`claimed_at = $${paramIdx++}`)
+      values.push(null)
+    }
+
+    values.push(params.notificationLogId)
+    await execute(
+      `UPDATE public.notification_log SET ${updates.join(", ")}
+       WHERE id = $${paramIdx}`,
+      values,
+    )
+  } finally {
+    client.release()
   }
-
-  if (params.status === "sent") {
-    updates.sent_at = new Date().toISOString()
-  }
-  if (params.errorMessage) updates.error_message = params.errorMessage
-  if (params.errorCode) updates.error_code = params.errorCode
-  if (params.retryCount !== undefined) updates.retry_count = params.retryCount
-  if (params.nextRetryAt !== undefined) updates.next_retry_at = params.nextRetryAt
-  // When entering dead_letter, clear next_retry_at (no more retries)
-  if (params.status === "dead_letter") updates.next_retry_at = null
-  // Clear claimed_at when processing completes so the row can be claimed again
-  if (params.clearClaim) updates.claimed_at = null
-
-  await (supabase as any)
-    .from("notification_log")
-    .update(updates)
-    .eq("id", params.notificationLogId)
 }
 
 /**
@@ -180,31 +202,48 @@ async function recordDelivery(params: {
     | "delivered"
     | "bounced"
     | "delayed"
-    | "complained"
+    | "rejected"
     | "rejected"
   errorMessage?: string
 }): Promise<void> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) return
+  const client = await getServiceClient()
+  try {
+    const updates: string[] = []
+    const values: unknown[] = []
+    let paramIdx = 1
 
-  const { error } = await (supabase as any)
-    .from("notification_delivery")
-    .insert({
-      notification_log_id: params.notificationLogId,
-      resend_message_id: params.resendMessageId,
-      recipient_email: params.recipientEmail,
-      template_type: params.templateType,
-      status: params.status,
-      sent_at: new Date().toISOString(),
-      ...(params.status === "delivered"
-        ? { delivered_at: new Date().toISOString() }
-        : {}),
-      ...(params.errorMessage ? { error_message: params.errorMessage } : {}),
-    })
+    updates.push(`notification_log_id = $${paramIdx++}`)
+    values.push(params.notificationLogId)
+    updates.push(`resend_message_id = $${paramIdx++}`)
+    values.push(params.resendMessageId)
+    updates.push(`recipient_email = $${paramIdx++}`)
+    values.push(params.recipientEmail)
+    updates.push(`template_type = $${paramIdx++}`)
+    values.push(params.templateType)
+    updates.push(`status = $${paramIdx++}`)
+    values.push(params.status)
+    updates.push(`sent_at = $${paramIdx++}`)
+    values.push(new Date().toISOString())
+    if (params.status === "delivered") {
+      updates.push(`delivered_at = $${paramIdx++}`)
+      values.push(new Date().toISOString())
+    }
+    if (params.errorMessage) {
+      updates.push(`error_message = $${paramIdx++}`)
+      values.push(params.errorMessage)
+    }
 
-  if (error && error.code !== "23505") {
+    await execute(
+      `INSERT INTO public.notification_delivery
+        (${updates.map((u) => u.split(" = ")[0]).join(", ")})
+       VALUES (${updates.map(() => `$${++paramIdx - 1}`).join(", ")})`,
+      values,
+    )
+  } catch (err: any) {
     // Duplicate delivery record (23505) is idempotent - ignore
-    throw error
+    if (err?.code !== "23505") throw err
+  } finally {
+    client.release()
   }
 }
 
@@ -225,21 +264,29 @@ async function getPendingNotifications(): Promise<Array<{
   next_retry_at?: string | null
   error_message?: string
 }>> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) return []
-
   const now = new Date().toISOString()
-  const { data, error } = await (supabase as any)
-    .from("notification_log")
-    .select("*")
-    .eq("status", "pending")
-    .lte("next_retry_at", now)
-    .order("created_at", { ascending: true })
-    .limit(100)
+  const rows = await query<{
+    id: string
+    event_type: string
+    source_event_id: string
+    source_event_table: string
+    recipient_email: string
+    recipient_role: string
+    template_type: string
+    retry_count: number
+    max_retries: number
+    next_retry_at?: string | null
+    error_message?: string
+  }>(
+    `SELECT * FROM public.notification_log
+     WHERE status = 'pending'
+       AND next_retry_at <= $1
+     ORDER BY created_at ASC
+     LIMIT 100`,
+    [now],
+  )
 
-  if (error) return []
-
-  return (data ?? []).map((row: any) => ({
+  return (rows ?? []).map((row) => ({
     id: row.id,
     event_type: row.event_type,
     source_event_id: row.source_event_id,
@@ -260,12 +307,6 @@ async function getPendingNotifications(): Promise<Array<{
  *   - status = 'failed'
  *   - retry_count < max_retries
  *   - next_retry_at <= now (backoff interval has elapsed)
- *
- * The invalid server-side filter `.lt("retry_count", (r) => r.max_retries)`
- * (a JavaScript function passed as a Supabase filter value) has been removed;
- * retry_count < max_retries is enforced both in the DB query (via
- * next_retry_at, which is only set when retry_count < max_retries) and
- * client-side in processPendingNotifications.
  */
 async function getFailedNotificationsForRetry(): Promise<Array<{
   id: string
@@ -281,19 +322,28 @@ async function getFailedNotificationsForRetry(): Promise<Array<{
   error_message?: string
   updated_at: string
 }>> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) return []
-
   const now = new Date().toISOString()
-  const { data, error } = await (supabase as any)
-    .from("notification_log")
-    .select("*")
-    .eq("status", "failed")
-    .lte("next_retry_at", now)
-    .order("updated_at", { ascending: true })
-    .limit(100)
-
-  if (error) return []
+  const rows = await query<{
+    id: string
+    event_type: string
+    source_event_id: string
+    source_event_table: string
+    recipient_email: string
+    recipient_role: string
+    template_type: string
+    retry_count: number
+    max_retries: number
+    next_retry_at?: string | null
+    error_message?: string
+    updated_at: string
+  }>(
+    `SELECT * FROM public.notification_log
+     WHERE status = 'failed'
+       AND next_retry_at <= $1
+     ORDER BY updated_at ASC
+     LIMIT 100`,
+    [now],
+  )
 
   const result: Array<{
     id: string
@@ -310,9 +360,8 @@ async function getFailedNotificationsForRetry(): Promise<Array<{
     updated_at: string
   }> = []
 
-  for (const row of data ?? []) {
+  for (const row of rows) {
     const retryCount = row.retry_count || 0
-    // Client-side guard: only include rows that haven't exhausted retries.
     if (retryCount >= (row.max_retries || 5)) continue
 
     result.push({
@@ -375,8 +424,7 @@ export async function sendNotification(params: {
     await updateNotificationStatus({
       notificationLogId: logId,
       status: "failed",
-      errorMessage:
-        err instanceof Error ? err.message : String(err),
+      errorMessage: err instanceof Error ? err.message : String(err),
       errorCode: "template_error",
       retryCount: 0,
       nextRetryAt: null,
@@ -396,58 +444,61 @@ export async function sendNotification(params: {
   // in-app notification. Best-effort: failure here does not fail the call.
   void (async () => {
     try {
-      const supabase = getServiceSupabaseClient()
-      if (!supabase) return
+      const client = await getServiceClient()
+      try {
+        const employee = await queryOne<{ id: string }>(
+          `SELECT id FROM public.employees WHERE work_email = $1`,
+          [params.recipientEmail],
+        )
 
-      const { data: employee } = await (supabase as any)
-        .from("employees")
-        .select("id")
-        .eq("work_email", params.recipientEmail)
-        .maybeSingle()
+        if (!employee?.id) return
 
-      if (!employee?.id) return
+        // Map template type to in-app category/event type
+        let category: string
+        let eventType: string
+        switch (params.templateType) {
+          case "leave_request_submitted":
+            category = "leave_approval"
+            eventType = "leave_request_submitted"
+            break
+          case "leave_request_approved":
+            category = "leave_approval"
+            eventType = "leave_request_approved"
+            break
+          case "leave_request_rejected":
+            category = "leave_rejection"
+            eventType = "leave_request_rejected"
+            break
+          case "hr_escalation":
+            category = "hr_escalation"
+            eventType = "hr_escalation"
+            break
+          case "notification_failed":
+            category = "system_alert"
+            eventType = "system_alert"
+            break
+          default:
+            category = "system_alert"
+            eventType = "system_alert"
+            break
+        }
 
-      // Map template type to in-app category/event type
-      let category: string
-      let eventType: string
-      switch (params.templateType) {
-        case "leave_request_submitted":
-          category = "leave_approval"
-          eventType = "leave_request_submitted"
-          break
-        case "leave_request_approved":
-          category = "leave_approval"
-          eventType = "leave_request_approved"
-          break
-        case "leave_request_rejected":
-          category = "leave_rejection"
-          eventType = "leave_request_rejected"
-          break
-        case "hr_escalation":
-          category = "hr_escalation"
-          eventType = "hr_escalation"
-          break
-        case "notification_failed":
-          category = "system_alert"
-          eventType = "system_alert"
-          break
-        default:
-          category = "system_alert"
-          eventType = "system_alert"
-          break
+        await createNotification({
+          employeeId: employee.id,
+          title: subject,
+          message: params.context.reason || params.context.employeeName || "Notification",
+          category,
+          eventType,
+          sourceRecordId: params.sourceEventId,
+          sourceTable: params.sourceEventTable,
+          destinationRoute: params.context.dashboardUrl,
+          dedupKey: `${params.templateType}:${params.sourceEventId}:${employee.id}`,
+        })
+      } catch {
+        // In-app notification creation failure must not fail the email send.
+      } finally {
+        client.release()
       }
-
-      await createNotification({
-        employeeId: employee.id,
-        title: subject,
-        message: params.context.reason || params.context.employeeName || "Notification",
-        category,
-        eventType,
-        sourceRecordId: params.sourceEventId,
-        sourceTable: params.sourceEventTable,
-        destinationRoute: params.context.dashboardUrl,
-        dedupKey: `${params.templateType}:${params.sourceEventId}:${employee.id}`,
-      })
     } catch {
       // In-app notification creation failure must not fail the email send.
     }
@@ -522,148 +573,149 @@ export async function processPendingNotifications(): Promise<{
   failed: number
   deadLetter: number
 }> {
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) {
-    return { processed: 0, sent: 0, failed: 0, deadLetter: 0 }
-  }
+  const client = await getServiceClient()
+  try {
+    const notifications = await getPendingNotifications()
+    const retries = await getFailedNotificationsForRetry()
+    const all = [...notifications, ...retries]
 
-  const notifications = await getPendingNotifications()
-  const retries = await getFailedNotificationsForRetry()
-  const all = [...notifications, ...retries]
+    let sent = 0
+    let failed = 0
+    let deadLetter = 0
+    let processed = 0
 
-  let sent = 0
-  let failed = 0
-  let deadLetter = 0
-  let processed = 0
+    for (const n of all) {
+      processed++
 
-  for (const n of all) {
-    processed++
+      // Atomic claim: only one worker can claim a row.
+      // UPDATE ... WHERE claimed_at IS NULL ensures mutual exclusion.
+      // Stale claims (>10 min old) are reclaimable for crash recovery.
+      const staleThreshold = new Date(
+        Date.now() - 10 * 60 * 1000,
+      ).toISOString()
 
-    // Atomic claim: only one worker can claim a row.
-    // UPDATE ... WHERE claimed_at IS NULL ensures mutual exclusion.
-    // Stale claims (>10 min old) are reclaimable for crash recovery.
-    const staleThreshold = new Date(
-      Date.now() - 10 * 60 * 1000
-    ).toISOString()
-
-    const { data: claimed, error: claimError } = await (supabase as any)
-      .from("notification_log")
-      .update({
-        claimed_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", n.id)
-      .or(
-        `claimed_at.is.null,claimed_at.lt.${staleThreshold}`
+      const claimed = await queryOne<{
+        id: string
+        status: string
+        retry_count: number
+        max_retries: number
+      }>(
+        `UPDATE public.notification_log
+         SET claimed_at = $1, updated_at = $1
+         WHERE id = $2
+           AND (claimed_at IS NULL OR claimed_at < $3)
+           AND status IN ('pending', 'failed')
+           AND next_retry_at <= $4
+         RETURNING id, status, retry_count, max_retries`,
+        [new Date().toISOString(), n.id, staleThreshold, new Date().toISOString()],
       )
-      .in("status", ["pending", "failed"])
-      .lte("next_retry_at", new Date().toISOString())
-      .select("id, status, retry_count, max_retries")
-      .maybeSingle()
 
-    if (claimError || !claimed) {
-      // Row was claimed by another worker or is no longer eligible.
-      continue
-    }
+      if (!claimed) {
+        // Row was claimed by another worker or is no longer eligible.
+        continue
+      }
 
-    // Check if we've exceeded max retries
-    if (n.retry_count >= n.max_retries) {
-      await updateNotificationStatus({
-        notificationLogId: n.id,
-        status: "dead_letter",
-        errorMessage:
-          n.error_message ||
-          "Max retries exceeded without successful delivery",
-        nextRetryAt: null,
-        clearClaim: true,
-      })
-      deadLetter++
-      continue
-    }
-
-    // Re-fetch context from the source to re-render the template
-    let context: NotificationContext | null = null
-    try {
-      context = await buildNotificationContext(
-        n.source_event_table,
-        n.source_event_id,
-        n.recipient_email,
-        n.recipient_role,
-        n.template_type
-      )
-    } catch {
-      // If we can't build context, clear claim and skip
-      await updateNotificationStatus({
-        notificationLogId: n.id,
-        status: "failed",
-        nextRetryAt: computeNextRetryAt(n.retry_count + 1),
-        clearClaim: true,
-      })
-      failed++
-      continue
-    }
-
-    if (!context) {
-      await updateNotificationStatus({
-        notificationLogId: n.id,
-        status: "failed",
-        nextRetryAt: computeNextRetryAt(n.retry_count + 1),
-        clearClaim: true,
-      })
-      failed++
-      continue
-    }
-
-    const { subject, html } = renderTemplate(n.template_type, context)
-
-    const result = await sendResendEmail()
-
-    if (result.ok) {
-      await updateNotificationStatus({
-        notificationLogId: n.id,
-        status: "sent",
-        nextRetryAt: null,
-        clearClaim: true,
-      })
-      await recordDelivery({
-        notificationLogId: n.id,
-        resendMessageId: result.messageId!,
-        recipientEmail: n.recipient_email,
-        templateType: n.template_type,
-        status: "sent",
-      })
-      sent++
-    } else {
-      const nextRetryCount = n.retry_count + 1
-      if (nextRetryCount >= n.max_retries) {
+      // Check if we've exceeded max retries
+      if (claimed.retry_count >= claimed.max_retries) {
         await updateNotificationStatus({
           notificationLogId: n.id,
           status: "dead_letter",
-          errorMessage: result.error,
+          errorMessage:
+            n.error_message ||
+            "Max retries exceeded without successful delivery",
           nextRetryAt: null,
           clearClaim: true,
         })
         deadLetter++
-      } else {
+        continue
+      }
+
+      // Re-fetch context from the source to re-render the template
+      let context: NotificationContext | null = null
+      try {
+        context = await buildNotificationContext(
+          n.source_event_table,
+          n.source_event_id,
+          n.recipient_email,
+          n.recipient_role,
+          n.template_type,
+        )
+      } catch {
+        // If we can't build context, clear claim and skip
         await updateNotificationStatus({
           notificationLogId: n.id,
           status: "failed",
-          errorMessage: result.error,
-          retryCount: nextRetryCount,
-          nextRetryAt: computeNextRetryAt(nextRetryCount),
+          nextRetryAt: computeNextRetryAt(n.retry_count + 1),
           clearClaim: true,
         })
         failed++
+        continue
+      }
+
+      if (!context) {
+        await updateNotificationStatus({
+          notificationLogId: n.id,
+          status: "failed",
+          nextRetryAt: computeNextRetryAt(n.retry_count + 1),
+          clearClaim: true,
+        })
+        failed++
+        continue
+      }
+
+      const { subject, html } = renderTemplate(n.template_type, context)
+
+      const result = await sendResendEmail()
+
+      if (result.ok) {
+        await updateNotificationStatus({
+          notificationLogId: n.id,
+          status: "sent",
+          nextRetryAt: null,
+          clearClaim: true,
+        })
+        await recordDelivery({
+          notificationLogId: n.id,
+          resendMessageId: result.messageId!,
+          recipientEmail: n.recipient_email,
+          templateType: n.template_type,
+          status: "sent",
+        })
+        sent++
+      } else {
+        const nextRetryCount = n.retry_count + 1
+        if (nextRetryCount >= n.max_retries) {
+          await updateNotificationStatus({
+            notificationLogId: n.id,
+            status: "dead_letter",
+            errorMessage: result.error,
+            nextRetryAt: null,
+            clearClaim: true,
+          })
+          deadLetter++
+        } else {
+          await updateNotificationStatus({
+            notificationLogId: n.id,
+            status: "failed",
+            errorMessage: result.error,
+            retryCount: nextRetryCount,
+            nextRetryAt: computeNextRetryAt(nextRetryCount),
+            clearClaim: true,
+          })
+          failed++
+        }
       }
     }
-  }
 
-  return { processed, sent, failed, deadLetter }
+    return { processed, sent, failed, deadLetter }
+  } finally {
+    client.release()
+  }
 }
 
 /**
  * Build a NotificationContext from the source event (leave request).
- * Fetches the leave request, employee, manager, and balance data from Supabase.
+ * Fetches the leave request, employee, manager, and balance data.
  */
 async function buildNotificationContext(
   sourceTable: string,
@@ -674,71 +726,93 @@ async function buildNotificationContext(
 ): Promise<NotificationContext | null> {
   if (sourceTable !== "leave_requests") return null
 
-  const supabase = getServiceSupabaseClient()
-  if (!supabase) return null
-
-  const { data: request, error } = await (supabase as any)
-    .from("leave_requests")
-    .select(
-      "*, leave_types(name, code), employees!employee_id(first_name, last_name, work_email)"
+  const client = await getServiceClient()
+  try {
+    const request = await queryOne<{
+      id: string
+      start_date: string
+      end_date: string
+      days_requested: number
+      reason?: string | null
+      decided_by?: string | null
+      decided_at?: string | null
+      employee_id: string
+      leave_type_id: string
+      leave_types?: { name: string; code: string } | null
+      employees?: { first_name?: string | null; last_name?: string | null; work_email?: string | null } | null
+    }>(
+      `SELECT lr.*, lt.name AS leave_types_name, lt.code AS leave_types_code,
+              e.first_name AS employees_first_name,
+              e.last_name AS employees_last_name,
+              e.work_email AS employees_work_email
+       FROM public.leave_requests lr
+       LEFT JOIN public.leave_types lt ON lt.id = lr.leave_type_id
+       LEFT JOIN public.employees e ON e.id = lr.employee_id
+       WHERE lr.id = $1`,
+      [sourceEventId],
     )
-    .eq("id", sourceEventId)
-    .maybeSingle()
 
-  if (error || !request) return null
+    if (!request) return null
 
-  const leaveTypeName =
-    (request as any).leave_types?.name || "Leave"
-  const leaveTypeCode =
-    (request as any).leave_types?.code || "UNKNOWN"
-  const employeeName =
-    `${(request as any).employees?.first_name ?? ""} ${(request as any).employees?.last_name ?? ""}`.trim() ||
-    "Employee"
-  const employeeEmail =
-    (request as any).employees?.work_email || recipientEmail
+    const leaveTypeName =
+      request.leave_types?.name || "Leave"
+    const leaveTypeCode =
+      request.leave_types?.code || "UNKNOWN"
+    const employeeName =
+      `${request.employees?.first_name ?? ""} ${request.employees?.last_name ?? ""}`.trim() ||
+      "Employee"
+    const employeeEmail =
+      request.employees?.work_email || recipientEmail
 
-  // Build dashboard URL (no sensitive data in URL - just the request ID)
-  const dashboardUrl = `${DASHBOARD_BASE_URL}/leave`
+    // Build dashboard URL (no sensitive data in URL - just the request ID)
+    const dashboardUrl = `${DASHBOARD_BASE_URL}/leave`
 
-  const context: NotificationContext = {
-    employeeName,
-    employeeEmail,
-    leaveType: leaveTypeCode,
-    leaveTypeName,
-    startDate: request.start_date,
-    endDate: request.end_date,
-    daysRequested: Number(request.days_requested),
-    reason: request.reason || undefined,
-    dashboardUrl,
+    const context: NotificationContext = {
+      employeeName,
+      employeeEmail,
+      leaveType: leaveTypeCode,
+      leaveTypeName,
+      startDate: request.start_date,
+      endDate: request.end_date,
+      daysRequested: Number(request.days_requested),
+      reason: request.reason || undefined,
+      dashboardUrl,
+    }
+
+    // For approval/rejection, add decision metadata
+    if (
+      templateType === "leave_request_approved" ||
+      templateType === "leave_request_rejected"
+    ) {
+      context.decidedBy = request.decided_by || undefined
+      context.decidedAt = request.decided_at || undefined
+    }
+
+    // Fetch available balance for the employee/leave type/year
+    const year = new Date(request.start_date).getFullYear()
+    const balance = await queryOne<{
+      used_days: number
+      pending_days: number
+      entitled_days: number
+      carried_over_days: number
+    }>(
+      `SELECT used_days, pending_days, entitled_days, carried_over_days
+       FROM public.leave_balances
+       WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3`,
+      [request.employee_id, request.leave_type_id, year],
+    )
+
+    if (balance) {
+      const entitled = Number(balance.entitled_days) + Number(balance.carried_over_days)
+      const used = Number(balance.used_days)
+      const pending = Number(balance.pending_days)
+      context.availableDays = Math.max(0, entitled - used - pending)
+    }
+
+    return context
+  } finally {
+    client.release()
   }
-
-  // For approval/rejection, add decision metadata
-  if (
-    templateType === "leave_request_approved" ||
-    templateType === "leave_request_rejected"
-  ) {
-    context.decidedBy = (request as any).decided_by || undefined
-    context.decidedAt = request.decided_at || undefined
-  }
-
-  // Fetch available balance for the employee/leave type/year
-  const year = new Date(request.start_date).getFullYear()
-  const { data: balance } = await (supabase as any)
-    .from("leave_balances")
-    .select("used_days, pending_days, entitled_days, carried_over_days")
-    .eq("employee_id", request.employee_id)
-    .eq("leave_type_id", request.leave_type_id)
-    .eq("year", year)
-    .maybeSingle()
-
-  if (balance) {
-    const entitled = Number(balance.entitled_days) + Number(balance.carried_over_days)
-    const used = Number(balance.used_days)
-    const pending = Number(balance.pending_days)
-    context.availableDays = Math.max(0, entitled - used - pending)
-  }
-
-  return context
 }
 
 /**

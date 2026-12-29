@@ -383,7 +383,7 @@ export default function EssDashboard({
         <ApprovalsInbox
           pendingLeave={pendingLeaveApprovals}
           pendingAttendance={pendingAttendanceApprovals}
-          live={data.stats.dataMode === "supabase"}
+          live={data.stats.dataMode === "native"}
         />
       </section>
 

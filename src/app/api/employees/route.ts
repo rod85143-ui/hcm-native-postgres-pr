@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getHrAdminAccess } from "@/lib/hr-admin"
+import { getServiceClient, queryOne, execute } from "@/lib/db"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -11,7 +12,7 @@ function optionalUuid(value: unknown): string | null | undefined {
 
 export async function POST(request: Request) {
   const access = await getHrAdminAccess()
-  if (!access.supabase) {
+  if (access.error) {
     return NextResponse.json({ error: access.error }, { status: access.status ?? 503 })
   }
 
@@ -61,71 +62,69 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Department, location, or manager selection is invalid." }, { status: 400 })
   }
 
-  const [department, location, manager] = await Promise.all([
-    departmentId
-      ? access.supabase.from("departments").select("id").eq("id", departmentId).eq("is_active", true).maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-    locationId
-      ? access.supabase.from("locations").select("id").eq("id", locationId).eq("is_active", true).maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-    managerId
-      ? access.supabase.from("employees").select("id")
-          .eq("id", managerId).in("employment_status", ["active", "probation"]).maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-  ])
-  const referenceError = department.error ?? location.error ?? manager.error
-  if (referenceError) {
-    return NextResponse.json(
-      { error: `Unable to validate employee assignments: ${referenceError.message}` },
-      { status: 500 },
-    )
-  }
-  if ((departmentId && !department.data) || (locationId && !location.data) || (managerId && !manager.data)) {
-    return NextResponse.json(
-      { error: "Choose an active department, location, and manager." },
-      { status: 422 },
-    )
-  }
+  const client = await getServiceClient()
+  try {
+    const [department, location, manager] = await Promise.all([
+      departmentId
+        ? queryOne<{ id: string }>(
+            `SELECT id FROM public.departments WHERE id = $1 AND is_active = true`,
+            [departmentId],
+          )
+        : Promise.resolve(null),
+      locationId
+        ? queryOne<{ id: string }>(
+            `SELECT id FROM public.locations WHERE id = $1 AND is_active = true`,
+            [locationId],
+          )
+        : Promise.resolve(null),
+      managerId
+        ? queryOne<{ id: string }>(
+            `SELECT id FROM public.employees WHERE id = $1 AND employment_status IN ('active', 'probation')`,
+            [managerId],
+          )
+        : Promise.resolve(null),
+    ])
+    if ((departmentId && !department) || (locationId && !location) || (managerId && !manager)) {
+      return NextResponse.json(
+        { error: "Choose an active department, location, and manager." },
+        { status: 422 },
+      )
+    }
 
-  const { data, error } = await access.supabase
-    .from("employees")
-    .insert({
-      employee_code: employeeCode,
-      first_name: firstName,
-      last_name: lastName,
-      work_email: workEmail,
-      title,
-      hire_date: hireDate,
-      department_id: departmentId,
-      location_id: locationId,
-      manager_id: managerId,
-      employment_status: "active",
-    })
-    .select("id, employee_code")
-    .single()
+    const inserted = await queryOne<{ id: string; employee_code: string }>(
+      `INSERT INTO public.employees
+        (employee_code, first_name, last_name, work_email, title,
+         hire_date, department_id, location_id, manager_id, employment_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active')
+       RETURNING id, employee_code`,
+      [employeeCode, firstName, lastName, workEmail, title,
+       hireDate, departmentId, locationId, managerId],
+    )
 
-  if (error) {
+    return NextResponse.json(
+      {
+        ok: true,
+        employee: inserted,
+        message: "Employee added. They can be mapped to an Entra account after their first sign-in.",
+      },
+      { status: 201 },
+    )
+  } catch (err: any) {
+    client.release()
     const status =
-      error.code === "23505" ? 409 :
-      error.code === "42501" ? 403 :
-      error.code === "23503" ? 422 : 500
+      err?.code === "23505" ? 409 :
+      err?.code === "42501" ? 403 :
+      err?.code === "23503" ? 422 : 500
     return NextResponse.json(
       {
         error:
-          error.code === "23505"
+          err?.code === "23505"
             ? "Employee code or work email already exists."
-            : `Employee could not be added: ${error.message}`,
+            : `Employee could not be added: ${err?.message}`,
       },
       { status },
     )
+  } finally {
+    client.release()
   }
-
-  return NextResponse.json(
-    {
-      ok: true,
-      employee: data,
-      message: "Employee added. They can be mapped to an Entra account after their first sign-in.",
-    },
-    { status: 201 },
-  )
 }

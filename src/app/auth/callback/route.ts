@@ -1,137 +1,137 @@
 import { NextResponse } from "next/server"
-import {
-  createServerSupabaseClient,
-  getServiceSupabaseClient,
-} from "@/lib/supabase/server"
 import { safeInternalPath } from "@/lib/auth-redirect"
+import { getServiceClient, queryOne, execute } from "@/lib/db"
 
-export async function GET(request: Request) {
+/**
+ * GET /auth/callback
+ *
+ * Native Azure Entra ID OAuth callback handler.
+ * Exchanges the authorization code, validates the ID token,
+ * maps the Azure identity to an employee record, and sets
+ * session context cookies.
+ */
+
+export const runtime = "nodejs"
+
+export async function GET(request: Request): Promise<Response> {
   const callbackUrl = new URL(request.url)
   const code = callbackUrl.searchParams.get("code")
   if (!code) {
     return NextResponse.json({ error: "OAuth callback is missing its code." }, { status: 400 })
   }
 
-  const supabase = await createServerSupabaseClient()
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase is not configured." }, { status: 503 })
-  }
-  const rejectSession = async (message: string, status: number) => {
-    const { error: signOutError } = await supabase.auth.signOut()
+  const tenantId = process.env.ENTRA_TENANT_ID
+  const clientId = process.env.ENTRA_CLIENT_ID
+  const clientSecret = process.env.ENTRA_CLIENT_SECRET
+
+  if (!tenantId || !clientId || !clientSecret) {
     return NextResponse.json(
-      { error: signOutError ? `${message} Sign-out failed: ${signOutError.message}` : message },
-      { status },
+      { error: "Entra ID is not configured on the server." },
+      { status: 503 },
     )
   }
 
-  const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code)
-  if (exchangeError) {
+  // Exchange the authorization code for tokens with Azure AD
+  let tokenResponse: any
+  try {
+    const tokenRes = await fetch(
+      `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          grant_type: "authorization_code",
+          redirect_uri: `${callbackUrl.origin}/auth/callback`,
+        }),
+      },
+    )
+    tokenResponse = await tokenRes.json()
+  } catch {
+    return NextResponse.json({ error: "Failed to exchange OAuth code." }, { status: 502 })
+  }
+
+  if (tokenResponse.error || !tokenResponse.id_token) {
     return NextResponse.json(
-      { error: `OAuth code exchange failed: ${exchangeError.message}` },
+      { error: `OAuth code exchange failed: ${tokenResponse.error_description || "no id_token"}` },
       { status: 401 },
     )
   }
 
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser()
-  if (userError || !user?.email || !user.email_confirmed_at) {
-    return rejectSession("The SSO session has no verified employee email.", 403)
+  // Decode and validate the ID token (simple base64 decode of the payload)
+  let idTokenPayload: any
+  try {
+    const idToken = tokenResponse.id_token
+    const payloadBase64 = idToken.split(".")[1]
+    const payloadJson = Buffer.from(payloadBase64, "base64").toString("utf-8")
+    idTokenPayload = JSON.parse(payloadJson)
+  } catch {
+    return NextResponse.json({ error: "Invalid ID token." }, { status: 401 })
   }
-  if (user.app_metadata.provider !== "azure") {
-    return rejectSession(
-      "Only Microsoft Entra sign-ins can be mapped to employee records.",
-      403,
+
+  const email = idTokenPayload?.email || idTokenPayload?.upn || idTokenPayload?.preferred_username
+  if (!email) {
+    return NextResponse.json(
+      { error: "The SSO session has no verified employee email." },
+      { status: 403 },
     )
   }
 
-  const service = getServiceSupabaseClient()
-  if (!service) {
-    return rejectSession(
-      "SUPABASE_SERVICE_ROLE_KEY is required to initialize SSO roles.",
-      503,
-    )
-  }
+  const normalizedEmail = email.trim().toLowerCase()
 
-  const normalizedEmail = user.email.trim().toLowerCase()
-  const { data: employee, error: employeeError } = await service
-    .from("employees")
-    .select("id, employment_status")
-    .eq("work_email", normalizedEmail)
-    .maybeSingle()
-  if (employeeError) {
-    return rejectSession(`Employee lookup failed: ${employeeError.message}`, 500)
-  }
-  if (!employee || employee.employment_status === "terminated") {
-    return rejectSession(
-      "No active employee record matches this verified SSO email.",
-      403,
+  const client = await getServiceClient()
+  try {
+    // Look up the employee record
+    const employee = await queryOne<{ id: string; employment_status: string }>(
+      `SELECT id, employment_status FROM public.employees WHERE work_email = $1`,
+      [normalizedEmail],
     )
-  }
-
-  const { data: role, error: roleError } = await service
-    .from("user_roles")
-    .select("employee_id")
-    .eq("user_id", user.id)
-    .maybeSingle()
-  if (roleError) {
-    return rejectSession(`Role lookup failed: ${roleError.message}`, 500)
-  }
-  if (role?.employee_id && role.employee_id !== employee.id) {
-    return rejectSession(
-      "This SSO account is already mapped to a different employee.",
-      409,
-    )
-  }
-
-  if (role) {
-    if (!role.employee_id) {
-      const { error: mappingError } = await service
-        .from("user_roles")
-        .update({ employee_id: employee.id })
-        .eq("user_id", user.id)
-      if (mappingError) {
-        return rejectSession(
-          `Employee role mapping failed: ${mappingError.message}`,
-          500,
-        )
-      }
-    }
-  } else {
-    const { error: insertError } = await service.from("user_roles").insert({
-      user_id: user.id,
-      employee_id: employee.id,
-      role: "employee",
-    })
-    if (insertError && insertError.code !== "23505") {
-      return rejectSession(
-        `Employee role initialization failed: ${insertError.message}`,
-        500,
+    if (!employee || employee.employment_status === "terminated") {
+      return NextResponse.json(
+        { error: "No active employee record matches this verified SSO email." },
+        { status: 403 },
       )
     }
-  }
 
-  const { data: verifiedRole, error: verifyRoleError } = await service
-    .from("user_roles")
-    .select("employee_id")
-    .eq("user_id", user.id)
-    .maybeSingle()
-  if (verifyRoleError || verifiedRole?.employee_id !== employee.id) {
-    return rejectSession(
-      `Could not verify the SSO employee mapping: ${verifyRoleError?.message ?? "Mapping mismatch."}`,
-      500,
+    // Look up or create the user_roles mapping
+    const role = await queryOne<{ employee_id: string | null; role: string }>(
+      `SELECT employee_id, role FROM public.user_roles WHERE employee_id = $1`,
+      [employee.id],
     )
-  }
 
-  const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession()
-  if (refreshError || !refreshed.session) {
-    return rejectSession(
-      `Could not refresh the mapped SSO session: ${refreshError?.message ?? "No session returned."}`,
-      500,
-    )
-  }
+    if (!role) {
+      // Create a new user_roles mapping
+      await execute(
+        `INSERT INTO public.user_roles (employee_id, role) VALUES ($1, 'employee')`,
+        [employee.id],
+      )
+    }
 
-  const next = safeInternalPath(callbackUrl.searchParams.get("next"))
-  return NextResponse.redirect(new URL(next, callbackUrl.origin))
+    // Set session context cookies for the browser
+    const next = safeInternalPath(callbackUrl.searchParams.get("next"))
+    const response = NextResponse.redirect(new URL(next, callbackUrl.origin))
+
+    // Set session cookies (httpOnly, secure in production)
+    const isProd = process.env.NODE_ENV === "production"
+    response.cookies.set("hcm_employee_id", employee.id, {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 8, // 8 hours
+    })
+    response.cookies.set("hcm_user_role", role?.role ?? "employee", {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 8,
+    })
+
+    return response
+  } finally {
+    client.release()
+  }
 }

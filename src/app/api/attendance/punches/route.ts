@@ -5,18 +5,16 @@
  * Web clock-in/out endpoint. Authenticated employees can punch for themselves;
  * HR admins can punch for any employee.
  *
- * The punch is inserted into attendance_raw_punches using the service-role
- * client (RLS restricts punch writes to HR admin only; the session auth above
- * is the authorising event). Idempotent: re-submitting the same punch
- * (same employee_id + punch_timestamp + direction + source) produces 0 new
- * rows via the natural-key unique constraint.
+ * The punch is inserted into attendance_raw_punches. Idempotent: re-submitting
+ * the same punch (same employee_id + punch_timestamp + direction + source)
+ * produces 0 new rows via the natural-key unique constraint.
  *
  * All inserts are audited via the log_row_changes() trigger.
  */
 
 import { NextResponse } from "next/server"
 import { getSessionEmployee } from "@/lib/session-employee"
-import { getServiceSupabaseClient } from "@/lib/supabase/server"
+import { getServiceClient, queryOne } from "@/lib/db"
 
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -26,10 +24,7 @@ const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\
 export const runtime = "nodejs"
 
 export async function POST(request: Request): Promise<Response> {
-  const { supabase, employeeId, role, error, status } = await getSessionEmployee()
-  if (!supabase) {
-    return NextResponse.json({ error }, { status: status ?? 503 })
-  }
+  const { employeeId, role, error, status } = await getSessionEmployee()
   if (error) {
     return NextResponse.json({ error }, { status: status ?? 500 })
   }
@@ -106,17 +101,6 @@ export async function POST(request: Request): Promise<Response> {
   }
   const normalizedDirection = direction.toLowerCase() === "in" ? "in" : "out"
 
-  const service = getServiceSupabaseClient()
-  if (!service) {
-    return NextResponse.json(
-      {
-        error:
-          "SUPABASE_SERVICE_ROLE_KEY is not configured. The punch was not recorded.",
-      },
-      { status: 500 },
-    )
-  }
-
   // Resolve employee_code to employee_id if provided (HR admin only)
   let resolvedEmployeeId = targetEmployeeId
   if (employee_code !== undefined && employee_code !== null) {
@@ -132,17 +116,10 @@ export async function POST(request: Request): Promise<Response> {
         { status: 400 },
       )
     }
-    const { data: emp, error: empError } = await service
-      .from("employees")
-      .select("id")
-      .eq("employee_code", employee_code.trim())
-      .maybeSingle()
-    if (empError) {
-      return NextResponse.json(
-        { error: `Unable to resolve employee_code: ${empError.message}` },
-        { status: 500 },
-      )
-    }
+    const emp = await queryOne<{ id: string }>(
+      `SELECT id FROM public.employees WHERE employee_code = $1`,
+      [employee_code.trim()],
+    )
     if (!emp) {
       return NextResponse.json(
         { error: `No employee found for employee_code: ${employee_code}` },
@@ -158,20 +135,34 @@ export async function POST(request: Request): Promise<Response> {
     : "web"
 
   // Insert raw punch (idempotent via natural-key constraint)
-  const { data: inserted, error: insertError } = await service
-    .from("attendance_raw_punches")
-    .insert({
-      employee_id: resolvedEmployeeId,
-      punch_timestamp,
-      direction: normalizedDirection,
-      source: normalizedSource,
-    })
-    .select("id, employee_id, punch_timestamp, direction, source, created_at")
-    .maybeSingle()
+  const client = await getServiceClient()
+  try {
+    const inserted = await queryOne<{
+      id: string
+      employee_id: string
+      punch_timestamp: string
+      direction: string
+      source: string
+      created_at: string
+    }>(
+      `INSERT INTO public.attendance_raw_punches
+        (employee_id, punch_timestamp, direction, source)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, employee_id, punch_timestamp, direction, source, created_at`,
+      [resolvedEmployeeId, punch_timestamp, normalizedDirection, normalizedSource],
+    )
+    client.release()
 
-  if (insertError) {
+    return NextResponse.json({
+      ok: true,
+      message: "Punch recorded.",
+      punch: inserted,
+    }, { status: 201 })
+  } catch (err: any) {
+    client.release()
+
     // Duplicate (natural-key conflict) is not an error — punch already exists
-    if (insertError.code === "23505") {
+    if (err?.code === "23505") {
       return NextResponse.json(
         {
           ok: true,
@@ -182,14 +173,8 @@ export async function POST(request: Request): Promise<Response> {
       )
     }
     return NextResponse.json(
-      { error: `Unable to record punch: ${insertError.message}` },
+      { error: `Unable to record punch: ${err?.message}` },
       { status: 500 },
     )
   }
-
-  return NextResponse.json({
-    ok: true,
-    message: "Punch recorded.",
-    punch: inserted,
-  }, { status: 201 })
 }
