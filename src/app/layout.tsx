@@ -45,9 +45,9 @@ export default async function RootLayout({
     <html lang="en">
       <body className="antialiased">
         <AppShell
-          dataMode={demoMode ? "demo" : "supabase"}
+          dataMode={demoMode ? "demo" : "native"}
           user={user}
-          isHrAdmin={Boolean(hrAdminAccess.supabase)}
+          isHrAdmin={hrAdminAccess.error === null && Boolean(hrAdminAccess.employeeId)}
         >
           {children}
         </AppShell>

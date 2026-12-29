@@ -1,20 +1,16 @@
-import { createBrowserClient } from "@supabase/ssr"
-import type { Database } from "@/types/database.types"
-
 /**
- * Browser-side Supabase client (anon key, RLS applies).
- * Returns null when public Supabase configuration is missing.
+ * Browser-side database client replacement.
+ * In native PostgreSQL mode, the browser does not have direct DB access.
+ * All data access goes through Next.js API routes which use the server-side
+ * pool in @/lib/db.
+ *
+ * This module is kept for compatibility with components that previously
+ * imported createClient / isSupabaseConfigured from @/lib/supabase/client.
  */
 export function createClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-  if (!url || !anonKey) return null
-  return createBrowserClient<Database>(url, anonKey)
+  return null
 }
 
 export function isSupabaseConfigured(): boolean {
-  return Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-  )
+  return false
 }

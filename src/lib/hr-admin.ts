@@ -1,79 +1,57 @@
-import { createServerSupabaseClient } from "@/lib/supabase/server"
+import "server-only"
+import { queryOne, getClient } from "@/lib/db"
 
-export async function getHrAdminAccess() {
-  const supabase = await createServerSupabaseClient()
-  if (!supabase) {
-    return { supabase: null, user: null, error: "Supabase is not configured.", status: 503 as const }
-  }
+export interface HrAdminAccess {
+  employeeId: string | null
+  role: string | null
+  error: string | null
+  status: number | null
+}
 
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser()
-  if (authError) {
-    return {
-      supabase: null,
-      user: null,
-      error: `Unable to verify the Supabase session: ${authError.message}`,
-      status: 503 as const,
+export async function getHrAdminAccess(): Promise<HrAdminAccess> {
+  const client = await getClient()
+  try {
+    // Read session context (set by middleware from x-hcm-employee-id / x-hcm-user-role)
+    const sessionRow = await queryOne<{ id: string | null; email: string | null }>(
+      `SELECT current_setting('app.employee_id', true)::uuid AS id,
+              current_setting('app.user_role', true) AS email`
+    )
+
+    const employeeId = sessionRow?.id ?? null
+    const role = sessionRow?.email ?? null
+
+    if (!employeeId) {
+      return { employeeId: null, role: null, error: "Sign in with an HR admin account.", status: 401 }
     }
-  }
-  if (!user) {
-    return { supabase: null, user: null, error: "Sign in with an HR admin account.", status: 401 as const }
-  }
 
-  const { data: role, error: roleError } = await supabase
-    .from("user_roles")
-    .select("employee_id, role")
-    .eq("user_id", user.id)
-    .maybeSingle()
+    // Verify role via user_roles
+    const roleRow = await queryOne<{ role: string }>(
+      `SELECT role FROM public.user_roles WHERE employee_id = $1`,
+      [employeeId]
+    )
 
-  if (roleError) {
-    return {
-      supabase: null,
-      user: null,
-      error: `Unable to verify HR permissions: ${roleError.message}`,
-      status: 503 as const,
+    const empRole = roleRow?.role ?? null
+    const isHrAdmin = empRole === "hr_admin" || empRole === "super_admin"
+
+    if (!empRole) {
+      return { employeeId, role: null, error: "This account is not mapped to an HCM employee.", status: 403 }
     }
-  }
 
-  const isHrAdmin = role?.role === "hr_admin" || role?.role === "super_admin"
-  if (!role?.employee_id && !isHrAdmin) {
-    return {
-      supabase: null,
-      user: null,
-      error: "This account is not mapped to an HCM employee.",
-      status: 403 as const,
+    // Verify employee status
+    const empRow = await queryOne<{ employment_status: string }>(
+      `SELECT employment_status FROM public.employees WHERE id = $1`,
+      [employeeId]
+    )
+    if (!empRow || empRow.employment_status === "terminated") {
+      return { employeeId, role: empRole, error: "This employee account is inactive.", status: 403 }
     }
-  }
 
-  if (role.employee_id) {
-    const { data: employee, error: employeeError } = await supabase
-      .from("employees")
-      .select("employment_status")
-      .eq("id", role.employee_id)
-      .maybeSingle()
-    if (employeeError) {
-      return {
-        supabase: null,
-        user: null,
-        error: `Unable to verify employee status: ${employeeError.message}`,
-        status: 503 as const,
-      }
+    if (!isHrAdmin) {
+      return { employeeId, role: empRole, error: "HR administrator access required.", status: 403 }
     }
-    if (!employee || employee.employment_status === "terminated") {
-      return {
-        supabase: null,
-        user: null,
-        error: "This employee account is inactive.",
-        status: 403 as const,
-      }
-    }
-  }
 
-  if (!isHrAdmin) {
-    return { supabase: null, user: null, error: "HR administrator access required.", status: 403 as const }
+    return { employeeId, role: empRole, error: null, status: null }
+  } finally {
+    client.release()
   }
-
-  return { supabase, user, error: null, status: null }
 }

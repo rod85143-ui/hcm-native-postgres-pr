@@ -1,108 +1,59 @@
-import { createServerSupabaseClient } from "@/lib/supabase/server"
+import { queryOne, setSessionContext, getClient } from "@/lib/db"
+
+export interface SessionEmployee {
+  employeeId: string | null
+  role: string | null
+  error: string | null
+  status: number
+}
 
 /**
- * Resolves the signed-in user's employee row (via the user_roles mapping,
- * falling back to a work-email match). Used by the approval API routes to
- * stamp `decided_by` / `employee_id`.
+ * Resolves the signed-in user's employee row. If employeeId/userRole are not
+ * provided, reads them from the PostgreSQL session context (app.employee_id,
+ * app.user_role) which middleware sets from x-hcm-employee-id /
+ * x-hcm-user-role headers.
  */
-export async function getSessionEmployee() {
-  const supabase = await createServerSupabaseClient()
-  if (!supabase) {
-    return {
-      supabase: null,
-      employeeId: null as string | null,
-      role: null as string | null,
-      error: "Supabase is not configured.",
-      status: 503,
+export async function getSessionEmployee(
+  employeeId?: string | null,
+  userRole?: string | null
+): Promise<SessionEmployee> {
+  const client = await getClient()
+  try {
+    // If not provided, read from session context
+    if (!employeeId || !userRole) {
+      const sessionRow = await queryOne<{ id: string | null; email: string | null }>(
+        `SELECT current_setting('app.employee_id', true)::uuid AS id,
+                current_setting('app.user_role', true) AS email`
+      )
+      if (!employeeId) employeeId = sessionRow?.id ?? null
+      if (!userRole) userRole = sessionRow?.email ?? null
     }
-  }
 
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser()
-  if (authError) {
-    return {
-      supabase: null,
-      employeeId: null,
-      role: null,
-      error: `Unable to verify the Supabase session: ${authError.message}`,
-      status: 503,
-    }
-  }
-  if (!user) {
-    return {
-      supabase,
-      employeeId: null,
-      role: null,
-      error: "Authentication required.",
-      status: 401,
-    }
-  }
+    // Set session context for RLS
+    await setSessionContext(client, employeeId, userRole)
 
-  // Preferred: user_roles mapping (user_id → employee_id + role)
-  const { data: role, error: roleError } = await supabase
-    .from("user_roles")
-    .select("employee_id, role")
-    .eq("user_id", user.id)
-    .maybeSingle()
-  if (roleError) {
-    return {
-      supabase: null,
-      employeeId: null,
-      role: null,
-      error: `Unable to load the user role: ${roleError.message}`,
-      status: 503,
-    }
-  }
-
-  if (role?.employee_id) {
-    const { data: employee, error: employeeError } = await supabase
-      .from("employees")
-      .select("employment_status")
-      .eq("id", role.employee_id)
-      .maybeSingle()
-    if (employeeError) {
+    if (!employeeId) {
       return {
-        supabase: null,
         employeeId: null,
         role: null,
-        error: `Unable to verify employee status: ${employeeError.message}`,
-        status: 503,
+        error: "Authentication required.",
+        status: 401,
       }
     }
-    if (!employee || employee.employment_status === "terminated") {
-      return {
-        supabase: null,
-        employeeId: null,
-        role: null,
-        error: "This employee account is inactive.",
-        status: 403,
-      }
-    }
-    return { supabase, employeeId: role.employee_id, role: role.role, error: null, status: 200 }
-  }
 
-  // Fallback: work email match against employees
-  if (user.email) {
-    const { data: emp, error: employeeError } = await supabase
-      .from("employees")
-      .select("id, employment_status")
-      .eq("work_email", user.email.trim().toLowerCase())
-      .maybeSingle()
-    if (employeeError) {
-      return {
-        supabase: null,
-        employeeId: null,
-        role: null,
-        error: `Unable to map the signed-in user to an employee: ${employeeError.message}`,
-        status: 503,
-      }
-    }
-    if (emp) {
-      if (emp.employment_status === "terminated") {
+    // Preferred: user_roles mapping (employee_id → role)
+    const roleRow = await queryOne<{ employee_id: string; role: string }>(
+      `SELECT employee_id, role FROM public.user_roles WHERE employee_id = $1`,
+      [employeeId]
+    )
+
+    if (roleRow) {
+      const empRow = await queryOne<{ employment_status: string }>(
+        `SELECT employment_status FROM public.employees WHERE id = $1`,
+        [roleRow.employee_id]
+      )
+      if (!empRow || empRow.employment_status === "terminated") {
         return {
-          supabase: null,
           employeeId: null,
           role: null,
           error: "This employee account is inactive.",
@@ -110,20 +61,42 @@ export async function getSessionEmployee() {
         }
       }
       return {
-        supabase,
-        employeeId: emp.id,
-        role: role?.role ?? null,
+        employeeId: roleRow.employee_id,
+        role: roleRow.role,
         error: null,
         status: 200,
       }
     }
-  }
 
-  return {
-    supabase,
-    employeeId: null,
-    role: role?.role ?? null,
-    error: "No employee record is mapped to this account.",
-    status: 403,
+    // Fallback: work email match against employees (if employeeId is an email)
+    const empRow = await queryOne<{ id: string; employment_status: string }>(
+      `SELECT id, employment_status FROM public.employees WHERE work_email = $1`,
+      [employeeId.trim().toLowerCase()]
+    )
+    if (empRow) {
+      if (empRow.employment_status === "terminated") {
+        return {
+          employeeId: null,
+          role: null,
+          error: "This employee account is inactive.",
+          status: 403,
+        }
+      }
+      return {
+        employeeId: empRow.id,
+        role: userRole ?? null,
+        error: null,
+        status: 200,
+      }
+    }
+
+    return {
+      employeeId: null,
+      role: userRole ?? null,
+      error: "No employee record is mapped to this account.",
+      status: 403,
+    }
+  } finally {
+    client.release()
   }
 }
