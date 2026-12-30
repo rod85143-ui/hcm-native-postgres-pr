@@ -1,6 +1,8 @@
 import type { Metadata } from "next"
 import { getSessionEmployee } from "@/lib/session-employee"
 import Alert from "@/components/Alert"
+import StatCard from "@/components/StatCard"
+import { StatusPill } from "@/components/StatusPill"
 
 interface PayrollRun {
   id: string
@@ -16,6 +18,21 @@ interface PayrollRun {
   updated_at: string
   locked_at: string | null
   disbursed_at: string | null
+}
+
+interface VarianceRow {
+  employee_id: string
+  employee_code: string
+  first_name: string
+  last_name: string
+  current_gross: number
+  current_net: number
+  prev_gross: number
+  prev_net: number
+  gross_delta: number
+  net_delta: number
+  gross_delta_percent: number | null
+  net_delta_percent: number | null
 }
 
 export const metadata: Metadata = {
@@ -45,7 +62,7 @@ export default async function PayrollAdminPage() {
     )
   }
 
-  // Fetch payroll runs via enqueue endpoint
+  // Fetch payroll runs via enqueue endpoint (creates if not exists)
   let runs: PayrollRun[] = []
   try {
     const enqueueRes = await fetch("/api/payroll/enqueue", {
@@ -81,7 +98,24 @@ export default async function PayrollAdminPage() {
       <div className="flex flex-col lg:flex-row gap-4 items-end">
         <button
           onClick={() => {
-            // Trigger enqueue via fetch - handled by server component
+            // Trigger enqueue via client-side fetch
+            ;(async () => {
+              try {
+                const res = await fetch("/api/payroll/enqueue", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    run_id: "00000000-0000-0000-0000-000000000000",
+                  }),
+                })
+                if (res.ok) {
+                  const data = await res.json()
+                  window.location.href = `/api/payroll/${data.run_id}/status`
+                }
+              } catch {
+                // Ignore errors
+              }
+            })()
           }}
           className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
         >
@@ -96,7 +130,7 @@ export default async function PayrollAdminPage() {
         <div className="rounded-lg border border-muted p-6 text-center">
           <h2 className="text-sm font-semibold text-muted-foreground">No payroll runs</h2>
           <p className="text-sm">
-            Click "Enqueue Draft Payroll" to create your first payroll run.
+            Click &apos;Enqueue Draft Payroll&apos; to create your first payroll run.
           </p>
         </div>
       ) : (
@@ -133,17 +167,7 @@ export default async function PayrollAdminPage() {
                 <tr className="border-t border-border">
                   <td className="py-3">Status</td>
                   <td className="py-3">
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold ${
-                        runs[0].status === "locked"
-                          ? "bg-red-500/10 text-red-500"
-                          : runs[0].status === "in_review"
-                          ? "bg-yellow-500/10 text-yellow-500"
-                          : "bg-blue-500/10 text-blue-500"
-                      }`}
-                    >
-                      {runs[0].status}
-                    </span>
+                    <StatusPill status={runs[0].status} />
                   </td>
                 </tr>
                 <tr className="border-t border-border">

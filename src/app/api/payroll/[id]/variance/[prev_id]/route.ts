@@ -5,14 +5,14 @@ import { getServiceClient, query } from "@/lib/db"
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 /**
- * GET /api/payroll/[current_id]/variance/[prev_id]
+ * GET /api/payroll/[id]/variance/[prev_id]
  *
  * Returns month-over-month variance between two payroll runs.
  * Only HR admin / finance_admin can view.
  */
 export async function GET(
   request: Request,
-  { params }: { params: Promise<{ current_id: string; prev_id: string }> },
+  { params }: { params: Promise<{ id: string; prev_id: string }> },
 ): Promise<Response> {
   const { employeeId, role, error, status } = await getSessionEmployee()
   if (error) {
@@ -28,12 +28,12 @@ export async function GET(
     )
   }
 
-  const { current_id, prev_id } = await params
+  const { id: current_id, prev_id } = await params
   if (
     typeof current_id !== "string" ||
     !UUID.test(current_id)
   ) {
-    return NextResponse.json({ error: "Provide `current_id` (uuid)." }, { status: 400 })
+    return NextResponse.json({ error: "Provide `id` (uuid)." }, { status: 400 })
   }
   if (
     typeof prev_id !== "string" ||
