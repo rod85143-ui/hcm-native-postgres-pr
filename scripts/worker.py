@@ -17,6 +17,11 @@ import json
 import time
 import logging
 import traceback
+import smtplib
+import urllib.request
+import urllib.error
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
 from datetime import datetime, timedelta
 
 import psycopg2
@@ -40,6 +45,71 @@ POLL_INTERVAL = float(os.getenv("WORKER_POLL_INTERVAL", "2.0"))  # seconds
 BATCH_LIMIT = int(os.getenv("WORKER_BATCH_LIMIT", "10"))
 MAX_ATTEMPTS_DEFAULT = 5
 BACKOFF_BASE = 60  # seconds; exponential backoff = base * 2^attempts
+
+# Slack / Teams webhook URLs (per-channel or default)
+SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "")
+TEAMS_WEBHOOK_URL = os.getenv("TEAMS_WEBHOOK_URL", "")
+
+# SMTP configuration
+SMTP_HOST = os.getenv("SMTP_HOST", "localhost")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "25"))
+SMTP_USERNAME = os.getenv("SMTP_USERNAME", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "false").lower() == "true"
+SMTP_FROM = os.getenv("SMTP_FROM", "noreply@hcm-platform.local")
+
+
+def _post_webhook(webhook_url: str, body: dict) -> None:
+    """POST a JSON payload to a Slack/Teams webhook URL."""
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        webhook_url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Webhook POST failed: {exc}") from exc
+
+
+def _send_smtp(recipient: str, subject: str, body: str) -> None:
+    """Send an email via SMTP."""
+    msg = MIMEMultipart()
+    msg["From"] = SMTP_FROM
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body, "plain"))
+
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+        if SMTP_USE_TLS:
+            server.starttls()
+        if SMTP_USERNAME and SMTP_PASSWORD:
+            server.login(SMTP_USERNAME, SMTP_PASSWORD)
+        server.send_message(msg)
+
+
+def _build_expense_message(payload: dict) -> str:
+    """Build a human-readable expense claim notification message."""
+    claim_id = payload.get("claim_id", "unknown")
+    employee_id = payload.get("employee_id", "unknown")
+    status = payload.get("status", "unknown")
+    amount = payload.get("amount", "0.00")
+    currency = payload.get("currency", "PKR")
+    description = payload.get("description", "")
+    previous_status = payload.get("previous_status", "")
+
+    return (
+        f"Expense Claim Update\n"
+        f"Claim ID: {claim_id}\n"
+        f"Employee ID: {employee_id}\n"
+        f"Status: {previous_status} → {status}\n"
+        f"Amount: {currency} {amount}\n"
+        f"Description: {description}"
+    )
+
 
 # ---------------------------------------------------------------------------
 # Job Handlers
@@ -93,19 +163,21 @@ def handler_attendance_sync(conn, job_id, payload):
 
 def handler_alerts_slack(conn, job_id, payload):
     """Send Slack notification handler."""
-    webhook_url = payload.get("webhook_url")
+    webhook_url = payload.get("webhook_url") or SLACK_WEBHOOK_URL
     message = payload.get("message")
-    log.info("Sending Slack alert: %s", message[:100] if message else "empty")
-    # TODO: implement actual Slack webhook POST
+    if not webhook_url:
+        raise ValueError("No Slack webhook URL configured")
+    _post_webhook(webhook_url, {"text": message})
     return True
 
 
 def handler_alerts_teams(conn, job_id, payload):
     """Send Teams notification handler."""
-    webhook_url = payload.get("webhook_url")
+    webhook_url = payload.get("webhook_url") or TEAMS_WEBHOOK_URL
     message = payload.get("message")
-    log.info("Sending Teams alert: %s", message[:100] if message else "empty")
-    # TODO: implement actual Teams webhook POST
+    if not webhook_url:
+        raise ValueError("No Teams webhook URL configured")
+    _post_webhook(webhook_url, {"text": message})
     return True
 
 
@@ -114,8 +186,9 @@ def handler_alerts_smtp(conn, job_id, payload):
     recipient = payload.get("recipient")
     subject = payload.get("subject")
     body = payload.get("body")
-    log.info("Sending SMTP alert to %s: %s", recipient, subject)
-    # TODO: implement actual SMTP send
+    if not recipient:
+        raise ValueError("No SMTP recipient configured")
+    _send_smtp(recipient, subject, body)
     return True
 
 
@@ -132,18 +205,33 @@ HANDLERS = {
 # ---------------------------------------------------------------------------
 
 def outbox_slack(conn, event_id, payload):
-    log.info("Outbox Slack event %s: %s", event_id, payload.get("message", "")[:100])
+    """Dispatch Slack outbox event."""
+    message = _build_expense_message(payload)
+    webhook_url = payload.get("webhook_url") or SLACK_WEBHOOK_URL
+    if not webhook_url:
+        raise ValueError("No Slack webhook URL configured")
+    _post_webhook(webhook_url, {"text": message})
     return True
 
 
 def outbox_teams(conn, event_id, payload):
-    log.info("Outbox Teams event %s: %s", event_id, payload.get("message", "")[:100])
+    """Dispatch Teams outbox event."""
+    message = _build_expense_message(payload)
+    webhook_url = payload.get("webhook_url") or TEAMS_WEBHOOK_URL
+    if not webhook_url:
+        raise ValueError("No Teams webhook URL configured")
+    _post_webhook(webhook_url, {"text": message})
     return True
 
 
 def outbox_smtp(conn, event_id, payload):
-    log.info("Outbox SMTP event %s to %s: %s",
-             event_id, payload.get("recipient", ""), payload.get("subject", ""))
+    """Dispatch SMTP outbox event."""
+    recipient = payload.get("recipient") or payload.get("employee_email")
+    subject = payload.get("subject") or f"Expense Claim {payload.get('status', 'updated')}"
+    body = _build_expense_message(payload)
+    if not recipient:
+        raise ValueError("No SMTP recipient configured")
+    _send_smtp(recipient, subject, body)
     return True
 
 
