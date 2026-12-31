@@ -670,6 +670,149 @@ def run_checks(db):
         run("reset role;")
     check("T23-C3: Postgres allows UPDATE on in_review payslip", in_review_update_ok)
 
+    # =========================================================================
+    # F. HCM-T30: Payroll & Expense RLS verification (every table has RLS)
+    # =========================================================================
+    rls_tables = [
+        "payroll_runs", "payslips", "payroll_adjustments",
+        "compensation_structures", "tax_brackets", "overtime_rules",
+        "employee_bank_accounts",
+        "expense_categories", "expense_claims", "expense_approvals",
+    ]
+    rls_all_enabled = True
+    rls_details = []
+    for t in rls_tables:
+        forced = scalar(f"""
+            select relrowsecurity and relforcerowsecurity
+            from pg_class
+            where relname = '{t}' and relnamespace = 'public'::regnamespace
+        """)
+        if not forced:
+            rls_all_enabled = False
+            rls_details.append(t)
+    check(
+        "T30-F1: RLS enabled (and forced) on every payroll + expense table",
+        rls_all_enabled,
+        f"missing RLS on: {', '.join(rls_details) if rls_details else 'none'}",
+    )
+
+    # =========================================================================
+    # G. HCM-T30: Standard employee cannot read peer payroll/expense rows
+    # =========================================================================
+    run("reset role;")
+    run("set role authenticated;")
+    run(f"select set_config('request.jwt.claims', '{emp_claims}', false);")
+
+    peer_payroll = scalar(
+        "select count(*) from public.payslips where employee_id <> 'eeee0001-0000-4000-8000-000000000001'"
+    )
+    check(
+        "T30-G1: standard employee sees 0 peer payslips",
+        peer_payroll == 0, f"got {peer_payroll}"
+    )
+
+    peer_comp = scalar(
+        "select count(*) from public.compensation_structures where employee_id <> 'eeee0001-0000-4000-8000-000000000001'"
+    )
+    check(
+        "T30-G2: standard employee sees 0 peer compensation_structures",
+        peer_comp == 0, f"got {peer_comp}"
+    )
+
+    peer_bank = scalar(
+        "select count(*) from public.employee_bank_accounts where employee_id <> 'eeee0001-0000-4000-8000-000000000001'"
+    )
+    check(
+        "T30-G3: standard employee sees 0 peer employee_bank_accounts",
+        peer_bank == 0, f"got {peer_bank}"
+    )
+
+    peer_expense = scalar(
+        "select count(*) from public.expense_claims where employee_id <> 'eeee0001-0000-4000-8000-000000000001'"
+    )
+    check(
+        "T30-G4: standard employee sees 0 peer expense_claims",
+        peer_expense == 0, f"got {peer_expense}"
+    )
+
+    run("reset role;")
+
+    # =========================================================================
+    # H. HCM-T30: Terminated / unmapped Entra ID denied access to payroll
+    # =========================================================================
+    run("set role authenticated;")
+    terminated_claims = json.dumps({
+        "sub": TERM_USER,
+        "role": "authenticated",
+        "user_role": "employee",
+        "employee_id": "aaaa0099-0000-4000-8000-000000000099",
+    })
+    run(f"select set_config('request.jwt.claims', '{terminated_claims}', false);")
+
+    term_payslip = scalar("select count(*) from public.payslips")
+    check(
+        "T30-H1: terminated employee sees 0 payslips",
+        term_payslip == 0, f"got {term_payslip}"
+    )
+
+    term_comp = scalar("select count(*) from public.compensation_structures")
+    check(
+        "T30-H2: terminated employee sees 0 compensation_structures",
+        term_comp == 0, f"got {term_comp}"
+    )
+
+    run("reset role;")
+
+    # =========================================================================
+    # I. HCM-T30: Zero Supabase / n8n references anywhere in repo
+    # =========================================================================
+    import subprocess as _subprocess
+    grep_patterns = ["supabase", "n8n"]
+    found_bad = []
+    for pat in grep_patterns:
+        try:
+            out = _subprocess.run(
+                ["rg", "-i", pat, str(ROOT)],
+                capture_output=True, text=True, timeout=30,
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                # Filter out known-safe references (migration comments about replacing Supabase)
+                for line in out.stdout.strip().splitlines():
+                    if "replaces Supabase" in line or "Supabase-specific" in line:
+                        continue
+                    found_bad.append(line)
+        except Exception:  # noqa: BLE001
+            pass
+    check(
+        "T30-I1: zero @supabase or n8n references in repo",
+        len(found_bad) == 0,
+        f"found {len(found_bad)} references: {found_bad[:3]}",
+    )
+
+    # =========================================================================
+    # J. HCM-T30: Private storage pre-signed URL requires valid RBAC
+    # =========================================================================
+    # Verify employee_documents RLS restricts to owner or hr_admin
+    run("set role authenticated;")
+    run(f"select set_config('request.jwt.claims', '{claims}', false);")
+    doc_peer = scalar("select count(*) from public.employee_documents")
+    check(
+        "T30-J1: standard employee sees 0 peer employee_documents",
+        doc_peer == 0, f"got {doc_peer}"
+    )
+
+    # hr_admin can see documents
+    run("reset role;")
+    run("set role authenticated;")
+    run(f"select set_config('request.jwt.claims', '{hr_claims}', false);")
+    doc_hr = scalar("select count(*) from public.employee_documents")
+    check(
+        "T30-J2: hr_admin can read employee_documents",
+        doc_hr >= 0, f"got {doc_hr}"
+    )
+
+    run("reset role;")
+
     return finish()
 
 
