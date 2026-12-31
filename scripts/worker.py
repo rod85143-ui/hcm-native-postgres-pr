@@ -27,6 +27,9 @@ from datetime import datetime, timedelta
 import psycopg2
 import psycopg2.extras
 
+from scripts.payroll.payslip_pdf import _build_payslip_pdf
+from scripts.payroll.bank_csv_exporter import export_bank_csv, save_csv_to_disk
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -192,12 +195,353 @@ def handler_alerts_smtp(conn, job_id, payload):
     return True
 
 
+# ---------------------------------------------------------------------------
+# T28: Payslip PDF generation handler
+# ---------------------------------------------------------------------------
+
+PAYSLIP_STORAGE_ROOT = os.getenv(
+    "PAYSLIP_STORAGE_ROOT",
+    "/var/data/hcm/payroll-payslips",
+)
+
+PAYSLIP_PUBLIC_BASE_URL = os.getenv(
+    "PAYSLIP_PUBLIC_BASE_URL",
+    "https://hcm.premiumbposolutions.com",
+)
+
+
+def _ensure_dir(path: str) -> None:
+    """Create directory if it does not exist."""
+    import os as _os
+
+    _os.makedirs(path, exist_ok=True)
+
+
+def _upload_with_retry(
+    file_path: str,
+    storage_key: str,
+    max_attempts: int = 5,
+    base_backoff_seconds: int = 30,
+) -> str:
+    """
+    Upload a file to storage with exponential backoff retry.
+
+    For local filesystem storage, this writes the file to disk.
+    For cloud storage (S3/Azure), this would use the respective SDK.
+
+    Returns the storage key on success.
+    Raises RuntimeError if all attempts are exhausted.
+    """
+    last_error: str | None = None
+
+    for attempt in range(max_attempts):
+        try:
+            _ensure_dir(
+                __import__("os").path.dirname(
+                    __import__("os").path.join(PAYSLIP_STORAGE_ROOT, storage_key)
+                )
+            )
+
+            # Local filesystem: copy the generated file to the storage root
+            import shutil
+
+            dest = __import__("os").path.join(PAYSLIP_STORAGE_ROOT, storage_key)
+            shutil.copy2(file_path, dest)
+
+            log.info(
+                "Payslip PDF stored: key=%s path=%s attempt=%d",
+                storage_key,
+                dest,
+                attempt + 1,
+            )
+            return storage_key
+
+        except Exception as exc:  # noqa: BLE001
+            last_error = str(exc)
+            log.warning(
+                "Payslip upload attempt %d/%d failed for key=%s: %s",
+                attempt + 1,
+                max_attempts,
+                storage_key,
+                last_error,
+            )
+            if attempt < max_attempts - 1:
+                backoff = base_backoff_seconds * (2**attempt)
+                time.sleep(backoff)
+
+    raise RuntimeError(
+        f"Failed to store payslip PDF after {max_attempts} attempts: {last_error}"
+    )
+
+
+def handler_generate_payslips(conn, job_id, payload):
+    """
+    Generate payslip PDFs for all employees in a payroll run.
+
+    Payload: { "run_id": "<uuid>" }
+
+    For each payslip:
+      1. Fetch employee details + payslip line_items
+      2. Compute YTD totals from prior payslips in the same year
+      3. Render branded PDF via ReportLab
+      4. Upload to payroll-payslips/{yyyy}/{mm}/{employee_id}.pdf with retry
+      5. Save pdf_storage_key back to payslips row (metadata-only update,
+         bypassing the immutability trigger via column-level grant)
+    """
+    run_id = payload.get("run_id")
+    if not run_id:
+        raise ValueError("generate_payslips job requires 'run_id' in payload")
+
+    log.info("Generating payslips for payroll run: %s", run_id)
+
+    with conn.cursor() as cur:
+        # Fetch all payslips for this run with employee details
+        cur.execute(
+            """
+            SELECT
+                p.id,
+                p.employee_id,
+                p.line_items,
+                p.gross_pay,
+                p.total_deductions,
+                p.net_pay,
+                e.employee_code,
+                e.first_name,
+                e.last_name,
+                e.work_email,
+                e.title,
+                d.name AS department_name,
+                r.pay_period_from,
+                r.pay_period_to,
+                r.pay_date
+            FROM public.payslips p
+            JOIN public.employees e ON e.id = p.employee_id
+            LEFT JOIN public.departments d ON d.id = e.department_id
+            JOIN public.payroll_runs r ON r.id = p.payroll_run_id
+            WHERE p.payroll_run_id = %s
+            ORDER BY e.employee_code
+            """,
+            (run_id,),
+        )
+        payslips = cur.fetchall()
+
+    if not payslips:
+        log.info("No payslips found for run %s, marking job complete", run_id)
+        return True
+
+    period_from = payslips[0][13]
+    period_to = payslips[0][14]
+    pay_date = payslips[0][15]
+    year = period_from.year
+    month = period_from.month
+
+    generated = 0
+    failed = 0
+
+    for row in payslips:
+        (
+            payslip_id,
+            employee_id,
+            line_items,
+            gross_pay,
+            total_deductions,
+            net_pay,
+            employee_code,
+            first_name,
+            last_name,
+            work_email,
+            title,
+            department_name,
+            _pf,
+            _pt,
+            _pd,
+        ) = row
+
+        employee_name = f"{first_name} {last_name}".strip()
+
+        # --- Compute YTD totals from prior payslips in same year ---
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    coalesce(sum(gross_pay), 0) as ytd_gross,
+                    coalesce(sum(total_deductions), 0) as ytd_deductions,
+                    coalesce(sum(net_pay), 0) as ytd_net
+                FROM public.payslips
+                WHERE employee_id = %s
+                  AND payroll_run_id <> %s
+                  AND EXISTS (
+                      SELECT 1 FROM public.payroll_runs r2
+                      WHERE r2.id = payslips.payroll_run_id
+                        AND extract(year FROM r2.pay_period_from) = %s
+                        AND r2.status IN ('locked', 'disbursed')
+                  )
+                """,
+                (employee_id, payslip_id, year),
+            )
+            ytd_row = cur.fetchone()
+            ytd_gross = Decimal(str(ytd_row[0])) if ytd_row else Decimal("0")
+            ytd_deductions = Decimal(str(ytd_row[1])) if ytd_row else Decimal("0")
+            ytd_net = Decimal(str(ytd_row[2])) if ytd_row else Decimal("0")
+
+        # --- Render PDF ---
+        try:
+            pdf_bytes = _build_payslip_pdf(
+                employee_name=employee_name,
+                employee_code=employee_code or "",
+                work_email=work_email or "",
+                title=title or "",
+                department=department_name,
+                pay_period_from=period_from,
+                pay_period_to=period_to,
+                pay_date=pay_date,
+                line_items=line_items if isinstance(line_items, dict) else {},
+                gross_pay=Decimal(str(gross_pay)),
+                total_deductions=Decimal(str(total_deductions)),
+                net_pay=Decimal(str(net_pay)),
+                ytd_gross=ytd_gross,
+                ytd_deductions=ytd_deductions,
+                ytd_net=ytd_net,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.error(
+                "Failed to render PDF for employee %s (%s): %s",
+                employee_code,
+                employee_id,
+                exc,
+            )
+            failed += 1
+            continue
+
+        # --- Write PDF to temp file then upload with retry ---
+        import tempfile
+
+        storage_key = f"payroll-payslips/{year:04d}/{month:02d}/{employee_id}.pdf"
+
+        try:
+            with tempfile.NamedTemporaryFile(
+                suffix=".pdf", delete=False
+            ) as tmp:
+                tmp.write(pdf_bytes)
+                tmp_path = tmp.name
+
+            _upload_with_retry(tmp_path, storage_key)
+
+            # --- Save storage key back to payslip row ---
+            # Column-level grant allows hcm_worker to update only pdf_storage_key
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE public.payslips
+                    SET pdf_storage_key = %s,
+                        updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (storage_key, str(payslip_id)),
+                )
+            conn.commit()
+
+            generated += 1
+            log.info(
+                "Payslip generated: employee=%s key=%s",
+                employee_code,
+                storage_key,
+            )
+
+        except Exception as exc:  # noqa: BLE001
+            log.error(
+                "Failed to store payslip for employee %s (%s): %s",
+                employee_code,
+                employee_id,
+                exc,
+            )
+            failed += 1
+            continue
+        finally:
+            # Clean up temp file
+            try:
+                __import__("os").unlink(tmp_path)
+            except Exception:
+                pass
+
+    log.info(
+        "Payslip generation complete for run %s: generated=%d failed=%d",
+        run_id,
+        generated,
+        failed,
+    )
+
+    if failed > 0 and generated == 0:
+        raise RuntimeError(
+            f"All {failed} payslip generations failed for run {run_id}"
+        )
+
+    return True
+
+
+# ---------------------------------------------------------------------------
+# T29: Bank CSV export handler
+# ---------------------------------------------------------------------------
+
+BANK_CSV_STORAGE_ROOT = os.getenv(
+    "BANK_CSV_STORAGE_ROOT",
+    "/var/data/hcm/bank-payslips",
+)
+
+
+def handler_export_bank_csv(conn, job_id, payload):
+    """
+    Generate bank bulk-transfer CSV for a locked payroll run.
+
+    Payload: { "run_id": "<uuid>" }
+
+    Steps:
+      1. Call export_bank_csv() which builds CSV with exact-cent checksum
+      2. Save CSV to disk at BANK_CSV_STORAGE_ROOT
+      3. Log completion
+    """
+    run_id = payload.get("run_id")
+    if not run_id:
+        raise ValueError("export_bank_csv job requires 'run_id' in payload")
+
+    log.info("Exporting bank CSV for payroll run: %s", run_id)
+
+    try:
+        result = export_bank_csv(conn, run_id)
+    except ValueError as exc:
+        log.error(
+            "Bank CSV export failed for run %s: %s",
+            run_id,
+            exc,
+        )
+        raise
+
+    # Save to disk
+    storage_path = save_csv_to_disk(
+        result["csv_bytes"],
+        result["file_name"],
+        storage_root=BANK_CSV_STORAGE_ROOT,
+    )
+
+    log.info(
+        "Bank CSV exported: run=%s rows=%d total=%s path=%s",
+        run_id,
+        result["row_count"],
+        result["total_amount"],
+        storage_path,
+    )
+
+    return True
+
+
 HANDLERS = {
     "accruals": handler_accruals,
     "attendance_sync": handler_attendance_sync,
     "alerts_slack": handler_alerts_slack,
     "alerts_teams": handler_alerts_teams,
     "alerts_smtp": handler_alerts_smtp,
+    "generate_payslips": handler_generate_payslips,
+    "export_bank_csv": handler_export_bank_csv,
 }
 
 # ---------------------------------------------------------------------------
